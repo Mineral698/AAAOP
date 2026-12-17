@@ -622,6 +622,22 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         )
     }
 
+    /// Reads the built-in system-prompt section switches for this runtime.
+    fn systemPromptSectionSettings(
+        &self,
+    ) -> Result<operit_providers::chat::config::SystemPromptConfig::SystemPromptSectionSettings, String> {
+        ApiPreferences::withStorage(self.storage_host.clone())
+            .getSystemPromptSectionSettings()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Reads per-tool prompt visibility for this runtime.
+    fn toolPromptVisibility(&self) -> Result<std::collections::HashMap<String, bool>, String> {
+        ApiPreferences::withStorage(self.storage_host.clone())
+            .getToolPromptVisibilityMap()
+            .map_err(|error| error.to_string())
+    }
+
     /// Returns the deliberate application-default speech configuration.
     fn defaultTtsConfigId(&self) -> Result<String, String> {
         TtsConfigManager::newWithStorage(

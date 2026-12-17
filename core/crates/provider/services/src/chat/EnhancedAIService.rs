@@ -843,8 +843,13 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 self.executionContext.clone(),
             );
             let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+            let support = self.provider_runtime_context.support();
+            let sections = support.systemPromptSectionSettings()?;
+            let tool_visibility = support.toolPromptVisibility()?;
             SystemPromptConfig::getSystemPromptWithCustomPrompts(prompt_hooks, SystemPromptWithCustomOptions {
                 base: SystemPromptOptions {
+                    sections,
+                    tool_visibility,
                     chat_id: request.chat_id.clone(),
                     prompt_function_type: Some(request.prompt_function_type.clone()),
                     workspace_path,

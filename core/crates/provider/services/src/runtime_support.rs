@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -313,6 +314,18 @@ pub trait ProviderRuntimeSupport: Send + Sync {
 
     /// Returns whether profile-document descriptions are excluded from prompt composition.
     fn disableUserPreferenceDescription(&self) -> Result<bool, String>;
+
+    /// Returns which built-in system-prompt sections are included. Defaults keep every section.
+    fn systemPromptSectionSettings(
+        &self,
+    ) -> Result<crate::chat::config::SystemPromptConfig::SystemPromptSectionSettings, String> {
+        Ok(crate::chat::config::SystemPromptConfig::SystemPromptSectionSettings::allEnabled())
+    }
+
+    /// Returns per-tool prompt visibility. An empty map leaves every tool visible.
+    fn toolPromptVisibility(&self) -> Result<HashMap<String, bool>, String> {
+        Ok(HashMap::new())
+    }
 
     /// Returns the application's explicit current speech configuration binding.
     fn defaultTtsConfigId(&self) -> Result<String, String>;
