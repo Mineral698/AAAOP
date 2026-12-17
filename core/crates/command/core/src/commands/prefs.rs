@@ -3,6 +3,7 @@ use crate::output::CoreCommandOutput;
 use operit_host_api::HostManager::HostManager;
 use operit_runtime::data::preferences::ApiPreferences::ApiPreferences;
 use operit_runtime::data::preferences::PreferenceStorageManager::PreferenceStorageManager;
+use operit_providers::chat::config::SystemPromptConfig::SystemPromptSectionSettings;
 use operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -125,6 +126,7 @@ fn print_api_preferences(
         "disableUserPreferenceDescription": preferences.disableUserPreferenceDescriptionFlow().first().map_err(|error| error.to_string())?,
         "featureToggles": preferences.featureTogglesFlow().first().map_err(|error| error.to_string())?,
         "toolPromptVisibility": preferences.getToolPromptVisibilityMap().map_err(|error| error.to_string())?,
+        "systemPromptSections": preferences.getSystemPromptSectionSettings().map_err(|error| error.to_string())?,
         "language": UserPreferencesManager::withStorage(storage).getCurrentLanguage().map_err(|error| error.to_string())?,
     }));
     Ok(())
@@ -151,6 +153,7 @@ fn print_prefs_usage(output: &mut CoreCommandOutput) {
         "operit2 prefs preference-description <on|off>",
         "operit2 prefs feature <key> <on|off>",
         "operit2 prefs tool-visible <name> <on|off>",
+        "operit2 prefs prompt-section <characterIntro|workspace|toolUsage|packageSystem|availableTools|attachments|pluginSections|all> <on|off>",
         "operit2 prefs language [system|zh-CN|en|ko|es|ms|id|pt-BR]",
         "operit2 prefs input [enter-send <on|off|auto>|long-paste <on|off> <1000..20000>]",
     ];
@@ -174,6 +177,7 @@ fn run_extended_preferences(
             | "preference-description"
             | "feature"
             | "tool-visible"
+            | "prompt-section"
             | "language"
             | "input"
     ) {
@@ -217,6 +221,28 @@ fn run_extended_preferences(
                 }
                 .map_err(|error| error.to_string())?;
                 json!({"key": key, "enabled": enabled})
+            }
+            [command, section, enabled] if command == "prompt-section" => {
+                let enabled = parse_on_off_arg(Some(enabled), "expected on | off")?;
+                if section == "all" {
+                    let settings = if enabled {
+                        SystemPromptSectionSettings::allEnabled()
+                    } else {
+                        SystemPromptSectionSettings::allDisabled()
+                    };
+                    preferences
+                        .saveSystemPromptSectionSettings(settings)
+                        .map_err(|error| error.to_string())?;
+                } else {
+                    preferences
+                        .saveSystemPromptSection(section.clone(), enabled)
+                        .map_err(|error| error.to_string())?;
+                }
+                json!({
+                    "section": section,
+                    "enabled": enabled,
+                    "systemPromptSections": preferences.getSystemPromptSectionSettings().map_err(|error| error.to_string())?,
+                })
             }
             [command] if command == "language" => {
                 json!({"language": UserPreferencesManager::withStorage(storage.clone()).getCurrentLanguage().map_err(|error| error.to_string())?})

@@ -1,4 +1,5 @@
 import type { ChatConfigurationRequest, ChatDisplayParticipant, ChatParticipantProfile, SnapshotRecord } from "./api";
+import { completeSystemPromptPolicy } from "./drafts";
 
 /** Resolves the configured provider/model pair by exact IDs for an explicit model-only conversation. */
 export function modelIdentity(request: ChatConfigurationRequest, directory: Pick<SnapshotRecord, "models">): ChatDisplayParticipant {
@@ -16,5 +17,6 @@ export function modelParticipant(request: ChatConfigurationRequest, directory: P
   if (directory.ttsConfigs.filter(config => config.id === request.defaultTtsConfigId).length !== 1) throw new Error("Model-only speech configuration is unavailable or duplicated");
   return { ...modelIdentity(request, directory), introPrompt: "", userPreferencesText: "", openingStatement: "",
     modelBinding: { ...request.defaultModelBinding }, ttsConfigId: request.defaultTtsConfigId,
-    toolAccess: { enabled: false, allowedBuiltinTools: [], allowedPackages: [], allowedSkills: [], allowedMcpServers: [] }, resources: [] };
+    toolAccess: { enabled: false, allowedBuiltinTools: [], allowedPackages: [], allowedSkills: [], allowedMcpServers: [] },
+    systemPromptPolicy: completeSystemPromptPolicy(undefined), resources: [] };
 }

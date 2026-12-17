@@ -13,6 +13,7 @@ import 'package:operit2/l10n/AppLocalization.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/components/OperitDialog.dart';
 import '../components/SettingsSatinControls.dart';
+import 'SystemPromptSettingsCard.dart';
 
 class ToolSettingsPanel extends StatefulWidget {
   const ToolSettingsPanel({super.key, GeneratedCoreProxyClients? clients})
@@ -328,6 +329,7 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
                   ),
                   const SizedBox(height: 10),
                 ] else ...<Widget>[modeCard, authorizationCard],
+                SystemPromptSettingsCard(clients: widget.clients),
                 advancedCard,
               ],
             );

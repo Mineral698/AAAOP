@@ -417,6 +417,17 @@ class _SettingsBridge extends OperitRuntimeBridge {
       },
       'getMcpStartupTimeoutSeconds' => 30,
       'getToolPkgPreHookTimeoutSeconds' => 30,
+      'getSystemPromptSectionSettings' => {
+        'characterIntro': true,
+        'workspace': true,
+        'toolUsage': true,
+        'packageSystem': true,
+        'availableTools': true,
+        'attachments': true,
+        'pluginSections': true,
+      },
+      'manageableToolPrompts' => <Object?>[],
+      'getToolPromptVisibilityMap' => <String, bool>{},
       _ => throw StateError('Unexpected Core call: ${request.methodName}'),
     };
     return encodeCoreLink({'Ok': value});

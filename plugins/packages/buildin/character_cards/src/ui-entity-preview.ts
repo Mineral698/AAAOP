@@ -79,6 +79,8 @@ export function renderEntityPreview(ctx: ComposeDslContext, input: PreviewConten
       { ids: policy.allowedMcpServers, catalog: input.snapshot.toolCatalog.mcpServers },
     ].flatMap(source => source.ids.map(id => source.catalog.find(item => item.name === id)?.displayName ?? (text("sourceUnavailable2"))));
     rows.push({ key: "tools", label: text("toolAccess"), value: !policy.enabled ? (text("followGlobalToolConfiguration")) : toolNames.length === 0 ? (text("noToolSourceAllowed")) : toolNames.join(text("label")) });
+    const promptPolicy = card.systemPromptPolicy;
+    rows.push({ key: "prompt", label: text("systemPrompt"), value: promptPolicy?.enabled ? (promptPolicy.hiddenTools.length === 0 ? text("useCharacterSystemPrompt") : format("hiddenPromptTools", promptPolicy.hiddenTools.length)) : text("followGlobalSystemPrompt") });
   } else {
     const members = [...input.group!.members].sort((a, b) => a.orderIndex - b.orderIndex);
     contents.push(ctx.UI.Column({ key: "entity-preview-members", fillMaxWidth: true, spacing: 10, paddingBottom: 22 }, [

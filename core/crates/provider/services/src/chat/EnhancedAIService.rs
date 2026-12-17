@@ -27,8 +27,8 @@ use crate::chat::llmprovider::AIService::{
     TokenCounts,
 };
 use crate::runtime_support::{
-    ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult, ProviderFunctionModelBinding,
-    ProviderRuntimeContext, ProviderRuntimeSupport,
+    CharacterSystemPromptPolicy, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
+    ProviderFunctionModelBinding, ProviderRuntimeContext, ProviderRuntimeSupport,
 };
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
@@ -753,6 +753,7 @@ pub struct RuntimeSystemPromptComposer {
     provider_runtime_context: ProviderRuntimeContext,
     executionContext: Value,
     permissionMode: AiPermissionMode,
+    promptPolicy: CharacterSystemPromptPolicy,
 }
 
 impl SystemPromptComposer for RuntimeSystemPromptComposer {
@@ -843,8 +844,15 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 self.executionContext.clone(),
             );
             let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+            let support = self.provider_runtime_context.support();
+            let (sections, tool_visibility) = self.promptPolicy.apply(
+                support.systemPromptSectionSettings()?,
+                support.toolPromptVisibility()?,
+            );
             SystemPromptConfig::getSystemPromptWithCustomPrompts(prompt_hooks, SystemPromptWithCustomOptions {
                 base: SystemPromptOptions {
+                    sections,
+                    tool_visibility,
                     chat_id: request.chat_id.clone(),
                     prompt_function_type: Some(request.prompt_function_type.clone()),
                     workspace_path,
@@ -1148,6 +1156,7 @@ impl EnhancedAIService {
                 "participantId": runtime.chatConfiguration.profile.id,
             }),
             permissionMode: runtime.permissionMode.clone(),
+            promptPolicy: runtime.chatConfiguration.profile.systemPromptPolicy.clone(),
         };
         let toolContext = toolRuntimeContextForConfiguration(
             &runtime.chatConfiguration, chatId.clone(), workspacePath.clone(),

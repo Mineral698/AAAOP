@@ -21,6 +21,20 @@ test("character validation completes every missing non-identity field from creat
   }
 });
 
+/** Older cards without a prompt policy keep the global switches, and explicit false values stay off. */
+test("character validation completes a missing system prompt policy without turning saved sections back on", () => {
+  const defaults = plain(createCharacterDraft()).systemPromptPolicy;
+  let card = { ...plain(createCharacterDraft()), id: "existing-card" };
+  delete card.systemPromptPolicy;
+  card = readCharacter(card);
+  assert.deepEqual(plain(card.systemPromptPolicy), defaults);
+  card = readCharacter({ ...plain(createCharacterDraft()), id: "existing-card", systemPromptPolicy: { enabled: true, availableTools: false, hiddenTools: [" visit_web ", "visit_web", ""] } });
+  assert.equal(card.systemPromptPolicy.enabled, true);
+  assert.equal(card.systemPromptPolicy.availableTools, false);
+  assert.equal(card.systemPromptPolicy.characterIntro, true);
+  assert.deepEqual(card.systemPromptPolicy.hiddenTools, [" visit_web ", "visit_web", ""]);
+});
+
 /** Recovers optional nested policy fields without broadening explicit access lists. */
 test("character validation completes partial tool policies and shared memory access flags", () => {
   let card = { ...plain(createCharacterDraft()), id: "existing-card",

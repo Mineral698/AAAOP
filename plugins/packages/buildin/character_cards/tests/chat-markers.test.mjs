@@ -10,6 +10,7 @@ function executionProfile() {
   return { id: "removed-card", name: "原始身份", avatarUri: "resources/avatar.png", introPrompt: "原始角色提示", userPreferencesText: "# USER\n原始用户档案", openingStatement: "原始开场白",
     modelBinding: { providerId: "old-provider", modelId: "old-model" }, ttsConfigId: "old-voice",
     toolAccess: { enabled: true, allowedBuiltinTools: ["read_file"], allowedPackages: ["one-package"], allowedSkills: ["one-skill"], allowedMcpServers: ["one-server"] },
+    systemPromptPolicy: { enabled: true, characterIntro: true, workspace: false, toolUsage: true, packageSystem: true, availableTools: false, attachments: true, pluginSections: true, hiddenTools: ["visit_web"] },
     resources: [{ key: "character:removed-card", readable: true, writable: true }, { key: "shared:old-resource", readable: true, writable: false }] };
 }
 /** Constructs the exact currently locked resolver request without any Core-owned selection token. */
@@ -92,6 +93,18 @@ test("draft resolver consumes supplied chatExtension and returns a complete pers
   assert.deepEqual(calls.sort(), ["models", "tts"]);
   await assert.rejects(() => service.dispatchDomain("chat.configuration.resolve", request(null, null)), /./);
   await assert.rejects(() => service.dispatchDomain("chat.configuration.resolve", request({ version: 1, selection: "card:missing" }, null)), /Character not found: missing/);
+});
+
+/** The speaking character's saved switches travel with the send profile and its execution snapshot. */
+test("resolved send profile carries that character's system prompt policy", async t => {
+  const disk = await createDiskHarness(t, { legacyIdentity: "default" }), files = loadModule("src/storage/database.ts", disk.globals);
+  const repository = await files.DatabaseCharacterRepository.open(controlledDirectories([]));
+  const service = loadModule("src/service-runtime.ts", disk.globals).createCharacterCardsService(repository);
+  const policy = { enabled: true, characterIntro: false, workspace: true, toolUsage: true, packageSystem: true, availableTools: true, attachments: true, pluginSections: false, hiddenTools: ["read_file"] };
+  await service.dispatchDomain("character.update", { id: "default", changes: { systemPromptPolicy: policy } });
+  const result = plain(await service.dispatchDomain("chat.configuration.resolve", request({ version: 1, selection: "card:default" })));
+  assert.deepEqual(result.profile.systemPromptPolicy, policy);
+  assert.deepEqual(plain(markers.decodeExecutionData(result.executionData)).profile.systemPromptPolicy, policy);
 });
 
 /** Rejects the removed Core selection field and every absent mandatory extension field at the public domain boundary. */
