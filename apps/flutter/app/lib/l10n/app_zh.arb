@@ -4945,7 +4945,7 @@
   "toolDetailsExpandHint": "展开工具详情",
   "toolDetailsCollapseHint": "收起工具详情",
   "settingsSystemPromptsTitle": "系统提示词",
-  "settingsSystemPromptsDescription": "这些段落会写进每次请求。关掉某一段就不再发送这段文字，工具权限不变。使用原生工具调用的模型，工具定义仍由接口单独发送。",
+  "settingsSystemPromptsDescription": "这些段落会写进每次请求。关掉某一段就不再发送这段文字，工具权限不变。使用原生工具调用的模型，工具定义仍由接口单独发送。角色编辑器可以为单个角色单独开关；没有单独配置的角色继续使用这里的全局设置。",
   "settingsSystemPromptsAllOn": "全部开启",
   "settingsSystemPromptsAllOff": "全部关闭",
   "settingsSystemPromptsCharacterIntro": "角色设定",

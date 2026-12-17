@@ -7148,7 +7148,7 @@
   "toolDetailsExpandHint": "Expand tool details",
   "toolDetailsCollapseHint": "Collapse tool details",
   "settingsSystemPromptsTitle": "System prompts",
-  "settingsSystemPromptsDescription": "These sections are written into every request. Turning one off stops sending that text. It does not change tool permissions. Models that use native tool calls still receive tool definitions through the API.",
+  "settingsSystemPromptsDescription": "These sections are written into every request. Turning one off stops sending that text. It does not change tool permissions. Models that use native tool calls still receive tool definitions through the API. A character can override these switches in the character editor. Characters without their own switches keep these global settings.",
   "settingsSystemPromptsAllOn": "Turn all on",
   "settingsSystemPromptsAllOff": "Turn all off",
   "settingsSystemPromptsCharacterIntro": "Character",

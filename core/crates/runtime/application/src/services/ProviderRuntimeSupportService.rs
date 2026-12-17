@@ -7,8 +7,9 @@ use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::{ModelCapabilities, ProviderProfile, ResolvedModelConfig};
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::decodeToolPkgHookResult;
 use operit_providers::runtime_support::{
-    ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
-    ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
+    CharacterSystemPromptPolicy, ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest,
+    ChatConfigurationResult, ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess,
+    ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
     ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration, ProviderToolPkgAuthContext,
 };
@@ -301,6 +302,7 @@ impl ChatConfigurationApi {
                 allowedSkills: vec![],
                 allowedMcpServers: vec![],
             },
+            systemPromptPolicy: CharacterSystemPromptPolicy::default(),
             resources: vec![],
         })
     }

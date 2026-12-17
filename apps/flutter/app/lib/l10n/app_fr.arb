@@ -5051,7 +5051,7 @@
   "toolDetailsExpandHint": "Développer les détails de l’outil",
   "toolDetailsCollapseHint": "Réduire les détails de l’outil",
   "settingsSystemPromptsTitle": "Invites système",
-  "settingsSystemPromptsDescription": "Ces sections sont ajoutées à chaque requête. Les désactiver n’envoie plus ce texte, sans changer les droits des outils. Les modèles à appels d’outils natifs reçoivent toujours les définitions par l’API.",
+  "settingsSystemPromptsDescription": "Ces sections sont ajoutées à chaque requête. Les désactiver n’envoie plus ce texte, sans changer les droits des outils. Les modèles à appels d’outils natifs reçoivent toujours les définitions par l’API. Un personnage peut remplacer ces interrupteurs dans son éditeur. Sans réglage propre, il conserve ces réglages globaux.",
   "settingsSystemPromptsAllOn": "Tout activer",
   "settingsSystemPromptsAllOff": "Tout désactiver",
   "settingsSystemPromptsCharacterIntro": "Personnage",

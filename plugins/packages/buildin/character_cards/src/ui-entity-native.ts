@@ -1,6 +1,7 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
-import type { Card, Group, Snapshot, Request, RequestOutput, ToolAccessConfig, TagEdit, TagChanges } from "./model";
+import type { Card, Group, Snapshot, Request, RequestOutput, ToolAccessConfig, SystemPromptPolicy, SystemPromptSection, TagEdit, TagChanges } from "./model";
+import { SYSTEM_PROMPT_SECTIONS } from "./model";
 import type { ThemeChoice } from "./selection-application";
 import type { UiPresentation, UiScreenSession } from "./ui-contributions";
 import { createUiScreenSession } from "./ui-contributions";
@@ -18,7 +19,7 @@ interface EntityState {
   editing: boolean; tab: number; previewConfigurationExpanded: boolean; loading: boolean; busy: boolean; error: string;
   fullscreen: boolean; deleting: boolean; finished: boolean;
   tags: TagEdit[]; tagChanges: TagChanges; tagDraft: TagEdit | null; tagDeleting: boolean; nextTag: number;
-  expanded: ExpandedField | null; picker: NativePicker | null; tagManaging: boolean; toolDraft: ToolAccessConfig | null; toolTab: number; toolQuery: string; exporting: boolean; exportContent: string; exportName: string;
+  expanded: ExpandedField | null; picker: NativePicker | null; tagManaging: boolean; toolDraft: ToolAccessConfig | null; toolTab: number; toolQuery: string; promptDraft: SystemPromptPolicy | null; exporting: boolean; exportContent: string; exportName: string;
   avatar: string | null; themes: ThemeChoice[] | null; themeError: string;
 }
 /** Copies complete persisted records without introducing another storage contract. */
@@ -74,7 +75,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     snapshot: null, card: null, group: null, editing: input.mode !== "preview", tab: 0,
     previewConfigurationExpanded: false, loading: true, busy: false, error: "", fullscreen: false, deleting: false, finished: false,
     tags: [], tagChanges: { created: [], updated: [], deleted: [] }, tagDraft: null, tagDeleting: false, nextTag: 0,
-    expanded: null, picker: null, tagManaging: false, toolDraft: null, toolTab: 0, toolQuery: "", exporting: false, exportContent: "", exportName: "",
+    expanded: null, picker: null, tagManaging: false, toolDraft: null, toolTab: 0, toolQuery: "", promptDraft: null, exporting: false, exportContent: "", exportName: "",
     avatar: null, themes: null, themeError: "",
   });
   const live = ctx.useRef(statePrefix + "native-entity-live", state); live.current = state;
@@ -136,6 +137,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     if (live.current.expanded !== null) { update({ expanded: null, fullscreen: false }); return null; }
     if (live.current.picker !== null) { update({ picker: null }); return null; }
     if (live.current.toolDraft !== null) { update({ toolDraft: null }); return null; }
+    if (live.current.promptDraft !== null) { update({ promptDraft: null }); return null; }
     if (live.current.exporting) { update({ exporting: false, exportContent: "" }); return null; }
     if (live.current.tagManaging && live.current.tagDraft === null) { update({ tagManaging: false }); return null; }
     if (live.current.tagDraft !== null) { update({ tagDraft: null, tagDeleting: false }); return null; }
@@ -347,6 +349,33 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       ]),
       ctx.UI.Box({ weight: 1, fillMaxWidth: true }, body("entity-tool-list", children)),
     ]), [cancel, standardButton("entity-primary", text("ok"), () => { assertOwner(); if (live.current.toolDraft !== null) changeCard({ toolAccessConfig: copy(live.current.toolDraft) }); update({ toolDraft: null }); }, true)], 760, 620, true);
+  } else if (state.promptDraft !== null && state.snapshot !== null) {
+    const draft = state.promptDraft;
+    const sectionLabels: Record<SystemPromptSection, string> = {
+      characterIntro: text("promptSectionCharacterIntro"), workspace: text("promptSectionWorkspace"), toolUsage: text("promptSectionToolUsage"),
+      packageSystem: text("promptSectionPackageSystem"), availableTools: text("promptSectionAvailableTools"), attachments: text("promptSectionAttachments"),
+      pluginSections: text("promptSectionPluginSections"),
+    };
+    const catalog = state.snapshot.toolCatalog.builtinTools;
+    const extras = draft.hiddenTools.filter(name => !catalog.some(tool => tool.name === name));
+    const tools = [...catalog, ...extras.map(name => ({ name, displayName: format("sourceUnavailable", name), description: "" }))];
+    const shown = (name: string): boolean => !draft.hiddenTools.includes(name);
+    /** Writes the open prompt draft without touching the saved character until the editor is confirmed. */
+    const patchPrompt = (promptDraft: SystemPromptPolicy): void => { assertOwner(); update({ promptDraft }); };
+    const children = [
+      caption(text("systemPromptSections")),
+      ...SYSTEM_PROMPT_SECTIONS.map(key => check("entity-prompt-section-" + key, sectionLabels[key], draft[key], checked => {
+        const current = live.current.promptDraft; if (current !== null) patchPrompt({ ...current, [key]: checked });
+      })),
+      caption(text("promptToolsShown")),
+      ...tools.map(tool => check("entity-prompt-tool-" + tool.name, tool.displayName, shown(tool.name), checked => {
+        const current = live.current.promptDraft; if (current === null) return;
+        patchPrompt({ ...current, hiddenTools: checked ? current.hiddenTools.filter(name => name !== tool.name) : [...current.hiddenTools, tool.name] });
+      })),
+    ];
+    panel = shell(text("configureSystemPrompt"), body("entity-prompt-list", children), [cancel, standardButton("entity-primary", text("ok"), () => {
+      assertOwner(); if (live.current.promptDraft !== null) changeCard({ systemPromptPolicy: copy(live.current.promptDraft) }); update({ promptDraft: null });
+    }, true)], 760, 620, true);
   } else if (state.exporting) {
     /** Serializes saved entity data and suggests a portable export file name. */
     const exportFile = async (format: "operit" | "tavern"): Promise<void> => { await act(async () => {
@@ -412,6 +441,7 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
           binding("entity-tts", text("ttsConfiguration"), text("followGlobalTtsConfiguration"), text("useTheCardSTtsConfiguration"), draft.ttsConfigId !== null, checked => { if (!checked) changeCard({ ttsConfigId: null }); else update({ picker: { title: text("selectTtsConfiguration"), key: "tts", value: draft.ttsConfigId, choices: snapshot.ttsConfigs.map(config => ({ id: config.id, label: config.name, subtitle: config.providerType + " · " + config.voice })), apply: ttsConfigId => changeCard({ ttsConfigId }), query: "" } }); }, [select("entity-tts-picker", text("ttsConfiguration"), draft.ttsConfigId, snapshot.ttsConfigs.map(config => ({ id: config.id, label: config.name, subtitle: config.providerType + " · " + config.voice })), ttsConfigId => changeCard({ ttsConfigId }), tts?.name ?? (text("selectATtsConfiguration")))]),
           binding("entity-memory", text("memoryBinding"), text("useCharacterMemory"), text("useSharedMemory"), draft.memoryBindingMode === "SHARED", checked => changeCard({ memoryBindingMode: checked ? "SHARED" : "CHARACTER", sharedMemoryId: checked ? card().sharedMemoryId : null }), [snapshot.stores.length === 0 ? caption(text("noSharedMemoryStoreYet")) : select("entity-store-picker", text("sharedMemoryStore"), draft.sharedMemoryId, snapshot.stores.map(store => ({ id: store.id, label: store.name })), sharedMemoryId => changeCard({ sharedMemoryId }), text("selectASharedMemoryStore"))], snapshot.stores.length !== 0 || draft.memoryBindingMode === "SHARED"),
           binding("entity-tool", text("toolAccess"), text("followGlobalToolConfiguration"), text("chooseWhichToolsAreAllowed"), policy.enabled, checked => changeCard({ toolAccessConfig: { ...card().toolAccessConfig, enabled: checked } }), [configure("entity-tool-configure", text("configureAllowedTools"), format("configuredToolSources", count), () => { assertOwner(); update({ toolDraft: copy(card().toolAccessConfig), toolTab: 0, toolQuery: "" }); })]),
+          binding("entity-prompt", text("systemPrompt"), text("followGlobalSystemPrompt"), text("useCharacterSystemPrompt"), draft.systemPromptPolicy.enabled, checked => changeCard({ systemPromptPolicy: { ...card().systemPromptPolicy, enabled: checked } }), [configure("entity-prompt-configure", text("configureSystemPrompt"), draft.systemPromptPolicy.hiddenTools.length === 0 ? text("allPromptToolsShown") : format("hiddenPromptTools", draft.systemPromptPolicy.hiddenTools.length), () => { assertOwner(); update({ promptDraft: copy(card().systemPromptPolicy) }); })]),
         );
         // References introduced by the plugin stay visible, without replacing main's sections.
         if (draft.sharedMemoryMounts.length !== 0) pages[2].push(section(text("sharedMemoryMounts"), JSON.stringify(draft.sharedMemoryMounts, null, 2)));

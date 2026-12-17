@@ -90,6 +90,7 @@ export interface ChatParticipantProfile {
   modelBinding: ChatModelBinding;
   ttsConfigId: string;
   toolAccess: CharacterRecord["toolAccessConfig"];
+  systemPromptPolicy: CharacterRecord["systemPromptPolicy"];
   resources: ChatResourceRoute[];
 }
 /** Returns one selected execution profile together with its available participants. */
@@ -144,6 +145,10 @@ export interface CharacterRecord {
   ttsConfigId: string | null; themeConfigId: string | null; memoryBindingMode: string; sharedMemoryId: string | null;
   sharedMemoryMounts: { sharedMemoryId: string; readable: boolean; writable: boolean }[];
   toolAccessConfig: { enabled: boolean; allowedBuiltinTools: string[]; allowedPackages: string[]; allowedSkills: string[]; allowedMcpServers: string[] };
+  systemPromptPolicy: {
+    enabled: boolean; characterIntro: boolean; workspace: boolean; toolUsage: boolean; packageSystem: boolean;
+    availableTools: boolean; attachments: boolean; pluginSections: boolean; hiddenTools: string[];
+  };
   sortOrder: number;
   createdAt: number; updatedAt: number;
 }

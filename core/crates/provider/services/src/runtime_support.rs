@@ -196,6 +196,74 @@ pub struct ChatToolAccess {
     pub allowedMcpServers: Vec<String>,
 }
 
+/// Per-character replacement for the global system-prompt switches.
+/// `enabled: false` keeps the global settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+#[serde(deny_unknown_fields, default)]
+pub struct CharacterSystemPromptPolicy {
+    pub enabled: bool,
+    pub characterIntro: bool,
+    pub workspace: bool,
+    pub toolUsage: bool,
+    pub packageSystem: bool,
+    pub availableTools: bool,
+    pub attachments: bool,
+    pub pluginSections: bool,
+    pub hiddenTools: Vec<String>,
+}
+
+impl Default for CharacterSystemPromptPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            characterIntro: true,
+            workspace: true,
+            toolUsage: true,
+            packageSystem: true,
+            availableTools: true,
+            attachments: true,
+            pluginSections: true,
+            hiddenTools: Vec::new(),
+        }
+    }
+}
+
+impl CharacterSystemPromptPolicy {
+    /// Uses this character's switches when enabled, and leaves the global pair unchanged otherwise.
+    pub fn apply(
+        &self,
+        sections: crate::chat::config::SystemPromptConfig::SystemPromptSectionSettings,
+        visibility: HashMap<String, bool>,
+    ) -> (
+        crate::chat::config::SystemPromptConfig::SystemPromptSectionSettings,
+        HashMap<String, bool>,
+    ) {
+        if !self.enabled {
+            return (sections, visibility);
+        }
+        let sections = crate::chat::config::SystemPromptConfig::SystemPromptSectionSettings {
+            characterIntro: self.characterIntro,
+            workspace: self.workspace,
+            toolUsage: self.toolUsage,
+            packageSystem: self.packageSystem,
+            availableTools: self.availableTools,
+            attachments: self.attachments,
+            pluginSections: self.pluginSections,
+        };
+        let visibility = self
+            .hiddenTools
+            .iter()
+            .map(|name| (name.clone(), false))
+            .collect();
+        (sections, visibility)
+    }
+
+    fn is_follow_global(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// Supplies one complete execution identity, prompt and native configuration binding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
@@ -210,6 +278,8 @@ pub struct ChatParticipantProfile {
     pub modelBinding: ProviderFunctionModelBinding,
     pub ttsConfigId: String,
     pub toolAccess: ChatToolAccess,
+    #[serde(default, skip_serializing_if = "CharacterSystemPromptPolicy::is_follow_global")]
+    pub systemPromptPolicy: CharacterSystemPromptPolicy,
     pub resources: Vec<ChatResourceRoute>,
 }
 
@@ -584,6 +654,31 @@ mod chat_configuration_descriptor_tests {
         let profile = raw["profile"].clone();
         raw["participants"] = json!([profile, profile]);
         assert!(authenticated_descriptor(raw).validate().is_err());
+    }
+
+    /// A character override replaces global sections and the tool-visibility map together.
+    #[test]
+    fn character_prompt_policy_replaces_global_sections_and_tool_visibility() {
+        use super::CharacterSystemPromptPolicy;
+        use crate::chat::config::SystemPromptConfig::SystemPromptSectionSettings;
+        use std::collections::HashMap;
+        let global = SystemPromptSectionSettings::allEnabled();
+        let mut visibility = HashMap::new();
+        visibility.insert("visit_web".to_string(), false);
+        let (sections, kept) = CharacterSystemPromptPolicy::default().apply(global, visibility.clone());
+        assert!(sections.availableTools);
+        assert_eq!(kept.get("visit_web"), Some(&false));
+        let custom = CharacterSystemPromptPolicy {
+            enabled: true,
+            availableTools: false,
+            hiddenTools: vec!["read_file".to_string()],
+            ..CharacterSystemPromptPolicy::default()
+        };
+        let (sections, replaced) = custom.apply(global, visibility);
+        assert!(!sections.availableTools);
+        assert!(sections.characterIntro);
+        assert_eq!(replaced.get("read_file"), Some(&false));
+        assert!(replaced.get("visit_web").is_none());
     }
 
     /// Rejects a selected profile that is not an exact declared participant.

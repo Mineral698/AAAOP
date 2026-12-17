@@ -1,3 +1,4 @@
+import { completeSystemPromptPolicy } from "./drafts";
 import { characterModelBinding } from "./model-binding";
 import { parseChatSelection } from "./chat-bindings";
 import type { CharacterRepository } from "./canonical";
@@ -117,6 +118,11 @@ const identifiers = array(nonblank);
 const member = shape({ characterCardId: required(nonblank), orderIndex: required(integer) });
 const mount = shape({ sharedMemoryId: required(nonblank), readable: required(boolean), writable: required(boolean) });
 const toolAccess = shape({ enabled: required(boolean), allowedBuiltinTools: required(strings), allowedPackages: required(strings), allowedSkills: required(strings), allowedMcpServers: required(strings) });
+const systemPromptPolicy = shape({
+  enabled: required(boolean), characterIntro: required(boolean), workspace: required(boolean), toolUsage: required(boolean),
+  packageSystem: required(boolean), availableTools: required(boolean), attachments: required(boolean), pluginSections: required(boolean),
+  hiddenTools: required(strings),
+});
 const property = shape({ id: required(propertyIdentifier), key: required(text), value: required(text) });
 const characterFields: Fields = {
   name: optional(nonblank), description: optional(text), characterSetting: optional(text), openingStatement: optional(text),
@@ -124,6 +130,7 @@ const characterFields: Fields = {
   advancedCustomPrompt: optional(text), marks: optional(text), chatModelBindingMode: optional(enumeration("FOLLOW_GLOBAL", "FIXED_MODEL")),
   chatModelId: optional(nullable(text)), chatProviderId: optional(nullable(text)), ttsConfigId: optional(nullable(text)), themeConfigId: optional(nullable(text)), memoryBindingMode: optional(enumeration("CHARACTER", "SHARED")),
   sharedMemoryId: optional(nullable(text)), sharedMemoryMounts: optional(array(mount)), toolAccessConfig: optional(toolAccess),
+  systemPromptPolicy: optional(systemPromptPolicy),
   sortOrder: optional(nonnegativeInteger), createdAt: optional(integer), updatedAt: optional(integer),
 };
 const groupFields: Fields = { name: optional(nonblank), description: optional(text), avatarUri: optional(nullable(text)), themeConfigId: optional(nullable(text)), members: optional(array(member)), createdAt: optional(integer), updatedAt: optional(integer) };
@@ -369,6 +376,7 @@ async function chatParticipant(
       allowedBuiltinTools: [...card.toolAccessConfig.allowedBuiltinTools], allowedPackages: [...card.toolAccessConfig.allowedPackages],
       allowedSkills: [...card.toolAccessConfig.allowedSkills], allowedMcpServers: [...card.toolAccessConfig.allowedMcpServers],
     },
+    systemPromptPolicy: completeSystemPromptPolicy(card.systemPromptPolicy),
     resources: [...routes.values()],
   };
 }

@@ -2,6 +2,7 @@ import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
 import type { Storage } from "../../../../types/v201/storage";
 import type { ChatParticipantProfile } from "./api";
 import { parseChatSelection } from "./chat-bindings";
+import { completeSystemPromptPolicy } from "./drafts";
 import { assertBoolean, assertNullableString, assertObject, assertString, requireId } from "./validation";
 
 /** Carries the plugin's selection in its authenticated chat namespace, never in plugin files. */
@@ -65,6 +66,24 @@ function policyNames(value: unknown, path: string): string[] {
   }
   return names;
 }
+/** Accepts a missing policy as follow-global, and requires a complete policy when one is stored. */
+function markerPromptPolicy(value: unknown): ChatParticipantProfile["systemPromptPolicy"] {
+  if (value === undefined) return completeSystemPromptPolicy(undefined);
+  assertObject(value, "message system prompt policy");
+  /** Narrows one stored switch after the shared boolean check. */
+  const flag = (item: unknown, path: string): boolean => { assertBoolean(item, path); return item; };
+  return {
+    enabled: flag(value.enabled, "message system prompt policy enabled"),
+    characterIntro: flag(value.characterIntro, "message system prompt policy characterIntro"),
+    workspace: flag(value.workspace, "message system prompt policy workspace"),
+    toolUsage: flag(value.toolUsage, "message system prompt policy toolUsage"),
+    packageSystem: flag(value.packageSystem, "message system prompt policy packageSystem"),
+    availableTools: flag(value.availableTools, "message system prompt policy availableTools"),
+    attachments: flag(value.attachments, "message system prompt policy attachments"),
+    pluginSections: flag(value.pluginSections, "message system prompt policy pluginSections"),
+    hiddenTools: policyNames(value.hiddenTools, "message hidden prompt tools"),
+  };
+}
 /** Validates and constructs a complete send profile without reading any current character or catalog. */
 function markerProfile(value: unknown): ChatParticipantProfile {
   assertObject(value, "message participant");
@@ -93,8 +112,9 @@ function markerProfile(value: unknown): ChatParticipantProfile {
     assertBoolean(resource.readable, "message resource readable"); assertBoolean(resource.writable, "message resource writable");
     resources.push({ key, readable: resource.readable, writable: resource.writable });
   }
+  const systemPromptPolicy = markerPromptPolicy(Object.prototype.hasOwnProperty.call(value, "systemPromptPolicy") ? value.systemPromptPolicy : undefined);
   return { id, name, avatarUri: value.avatarUri, introPrompt: value.introPrompt, userPreferencesText: value.userPreferencesText,
-    openingStatement: value.openingStatement, modelBinding: { providerId, modelId }, ttsConfigId, toolAccess, resources };
+    openingStatement: value.openingStatement, modelBinding: { providerId, modelId }, ttsConfigId, toolAccess, systemPromptPolicy, resources };
 }
 /** Decodes one complete current execution data without replacing missing identity with current state. */
 export function decodeExecutionData(value: unknown): ExecutionData {

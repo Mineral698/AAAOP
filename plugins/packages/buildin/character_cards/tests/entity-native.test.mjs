@@ -416,6 +416,26 @@ test("the sole native editor retains model TTS shared-memory and four-category t
   for (let tab = 0; tab < 4; tab++) assert.deepEqual(saved.toolAccessConfig[keys[tab]], [names[tab]]);
 });
 
+test("the character editor saves system prompt switches for that character only", async t => {
+  const plugin = await environment(t), card = await plugin.api("character.create", { values: { name: "独立提示词" } });
+  const ui = management(plugin); await ui.load(); await ui.open("edit", "card", card.id); await loadManagementModal(ui);
+  await click(ui, "entity-prompt-switch", "onCheckedChange", true);
+  await click(ui, "entity-prompt-configure");
+  const section = keyedNode(ui.render().tree, "entity-prompt-section-availableTools");
+  await ui.dispatch(composeNodes(section, node => node.type === "Checkbox")[0].props.onCheckedChange, false);
+  const tool = keyedNode(ui.render().tree, "entity-prompt-tool-fixture-builtin");
+  await ui.dispatch(composeNodes(tool, node => node.type === "Checkbox")[0].props.onCheckedChange, false);
+  await click(ui, "entity-primary");
+  await click(ui, "entity-primary");
+  const saved = plain(await plugin.api("character.get", { id: card.id }));
+  assert.equal(saved.systemPromptPolicy.enabled, true);
+  assert.equal(saved.systemPromptPolicy.availableTools, false);
+  assert.equal(saved.systemPromptPolicy.characterIntro, true);
+  assert.deepEqual(saved.systemPromptPolicy.hiddenTools, ["fixture-builtin"]);
+  const other = plain(await plugin.api("character.get", { id: "default" }));
+  assert.equal(other.systemPromptPolicy.enabled, false);
+});
+
 /** Stored permissions remain editable even when sources disappeared or activation was never allowed. */
 test("installed tool policies open preserve content edits and allow removing unavailable sources", async t => {
   const plugin = await environment(t);

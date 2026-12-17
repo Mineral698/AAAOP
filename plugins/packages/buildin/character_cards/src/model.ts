@@ -23,6 +23,8 @@ export interface Card {
   sharedMemoryId: string | null;
   sharedMemoryMounts: SharedMemoryMount[];
   toolAccessConfig: ToolAccessConfig;
+  /** When enabled, this character replaces the global system-prompt switches for its own requests. */
+  systemPromptPolicy: SystemPromptPolicy;
   /** Explicit manual display position; lower values render first. Persisted so role order survives storage key sorting. */
   sortOrder: number;
   createdAt: number;
@@ -36,6 +38,21 @@ export interface ToolAccessConfig {
   allowedPackages: string[];
   allowedSkills: string[];
   allowedMcpServers: string[];
+}
+/** Sections of the fixed system prompt. Missing or disabled means follow the global switches. */
+export const SYSTEM_PROMPT_SECTIONS = ["characterIntro", "workspace", "toolUsage", "packageSystem", "availableTools", "attachments", "pluginSections"] as const;
+export type SystemPromptSection = typeof SYSTEM_PROMPT_SECTIONS[number];
+export interface SystemPromptPolicy {
+  enabled: boolean;
+  characterIntro: boolean;
+  workspace: boolean;
+  toolUsage: boolean;
+  packageSystem: boolean;
+  availableTools: boolean;
+  attachments: boolean;
+  pluginSections: boolean;
+  /** Builtin tool names omitted from this character's prompt catalog. */
+  hiddenTools: string[];
 }
 
 /** Defines a plugin-owned role-composition group with its own independent theme reference. */

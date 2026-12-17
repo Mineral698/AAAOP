@@ -84,7 +84,7 @@ function characterField(field: string, raw: string): CharacterChanges {
     case "otherContentVoice": case "advancedCustomPrompt": case "marks": case "chatModelBindingMode": case "memoryBindingMode": value = raw; break;
     case "avatarUri": case "chatProviderId": case "chatModelId": case "ttsConfigId": case "sharedMemoryId": value = optionalIdentifier(raw); break;
     case "attachedTagIds": value = csv(raw); break;
-    case "sharedMemoryMounts": case "toolAccessConfig": value = json(raw, field); break;
+    case "sharedMemoryMounts": case "toolAccessConfig": case "systemPromptPolicy": value = json(raw, field); break;
     case "createdAt": case "updatedAt": value = integer(raw, field); break;
     default: throw new Error(`unsupported character field: ${field}`);
   }
@@ -144,6 +144,7 @@ function characterText(card: CharacterRecord): string {
     `Tags: ${card.attachedTagIds.join(", ")}`, `Advanced prompt: ${card.advancedCustomPrompt}`, `Marks: ${card.marks}`,
     `Chat model binding: ${card.chatModelBindingMode}`, `Chat model id: ${displayOptional(card.chatModelId)}`,
     `Shared memory mounts: ${card.sharedMemoryMounts.length}`, `Tool access enabled: ${card.toolAccessConfig.enabled}`,
+    `System prompt override: ${card.systemPromptPolicy.enabled}`,
     `Created at: ${card.createdAt}`, `Updated at: ${card.updatedAt}`,
   ]);
 }

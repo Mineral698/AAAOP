@@ -1,8 +1,26 @@
-import type { Card, Group, TagValues } from "./model";
+import type { Card, Group, SystemPromptPolicy, SystemPromptSection, TagValues } from "./model";
+import { SYSTEM_PROMPT_SECTIONS } from "./model";
 
 /** Orders cards by manual position, creation time and identity for deterministic ties. */
 export function compareCardsByOrder(left: Card, right: Card): number {
   return left.sortOrder - right.sortOrder || left.createdAt - right.createdAt || left.id.localeCompare(right.id);
+}
+
+/** Global switches stay in effect until a character explicitly stores its own. */
+export function completeSystemPromptPolicy(value: unknown): SystemPromptPolicy {
+  const defaults: SystemPromptPolicy = {
+    enabled: false, characterIntro: true, workspace: true, toolUsage: true, packageSystem: true,
+    availableTools: true, attachments: true, pluginSections: true, hiddenTools: [],
+  };
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return defaults;
+  const record = value as Record<string, unknown>;
+  const policy: SystemPromptPolicy = { ...defaults, enabled: record.enabled === true, hiddenTools: [] };
+  for (const key of SYSTEM_PROMPT_SECTIONS) {
+    const section: SystemPromptSection = key;
+    policy[section] = record[section] === false ? false : record[section] === true ? true : defaults[section];
+  }
+  policy.hiddenTools = Array.isArray(record.hiddenTools) ? record.hiddenTools.filter((item): item is string => typeof item === "string") : [];
+  return policy;
 }
 
 /** Initializes an explicit new-character form using the canonical schema's creation values. */
@@ -13,6 +31,7 @@ export function createCharacterDraft(): Card {
     advancedCustomPrompt: "", marks: "", chatModelBindingMode: "FOLLOW_GLOBAL", chatModelId: null, chatProviderId: null,
     ttsConfigId: null, themeConfigId: null, memoryBindingMode: "CHARACTER", sharedMemoryId: null, sharedMemoryMounts: [],
     toolAccessConfig: { enabled: false, allowedBuiltinTools: [], allowedPackages: [], allowedSkills: [], allowedMcpServers: [] },
+    systemPromptPolicy: completeSystemPromptPolicy(undefined),
     sortOrder: 0, createdAt: 0, updatedAt: 0,
   };
 }
@@ -48,6 +67,7 @@ export function readCharacter(value: unknown, id = ""): Card {
     card[field] = typeof timestamp === "number" && Number.isSafeInteger(timestamp) && timestamp >= 0 ? timestamp : 0;
   }
   const policy = card.toolAccessConfig;
+  card.systemPromptPolicy = completeSystemPromptPolicy(source.systemPromptPolicy);
   card.toolAccessConfig = { ...defaults.toolAccessConfig };
   card.toolAccessConfig.enabled = policy.enabled === true;
   for (const field of ["allowedBuiltinTools", "allowedPackages", "allowedSkills", "allowedMcpServers"] as const)
