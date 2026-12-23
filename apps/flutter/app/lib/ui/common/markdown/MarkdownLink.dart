@@ -2,12 +2,34 @@
 
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
+import 'package:operit2/l10n/AppLocalization.dart';
+import '../../../core/host/AppToastController.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../features/packages/screens/ComposeDslImageSource.dart';
+import '../../features/chat/components/workspace/file_preview/WorkspaceMediaSource.dart';
+import 'MarkdownFileScope.dart';
+
+/// Keeps public media URLs intact and streams message-owned files through VFS.
+Future<WorkspaceMediaSource> openMarkdownMedia(
+  String source,
+  MarkdownFileScope? scope,
+) async {
+  final uri = Uri.tryParse(source);
+  if (uri != null && const {'http', 'https', 'data'}.contains(uri.scheme)) {
+    return WorkspaceMediaSource(uri, () async {});
+  }
+  return WorkspaceMediaSource.open(
+    markdownFileLinkPath(source) ?? source,
+    directory: scope?.basePath,
+    sourceNode: scope?.nodeId,
+    preferLocal: true,
+    clients: scope?.clients ?? imageSourceClients,
+  );
+}
 
 /// Supplies the workspace preview opener to Markdown rendered in either pane.
 class MarkdownLinkScope extends InheritedWidget {
@@ -140,4 +162,66 @@ void openMarkdownFileLink(
       );
     }
   }());
+}
+
+enum _FileAction { reveal, open }
+
+/// Routes explicit system actions independently of the in-app preview handler.
+Future<void> showMarkdownFileMenu(
+  BuildContext context,
+  Offset position,
+  MarkdownFileScope scope,
+  String path,
+) async {
+  final overlay =
+      Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
+  final l10n = context.l10n;
+  final action = await showMenu<_FileAction>(
+    context: context,
+    position: RelativeRect.fromSize(
+      overlay.globalToLocal(position) & Size.zero,
+      overlay.size,
+    ),
+    items: [
+      PopupMenuItem(
+        value: _FileAction.reveal,
+        child: Text(l10n.workspaceRevealFile),
+      ),
+      PopupMenuItem(
+        value: _FileAction.open,
+        child: Text(l10n.workspaceOpenDefault),
+      ),
+    ],
+  );
+  if (action == null) return;
+  final app = scope.clients.application;
+  final service = app.workspaceService();
+  try {
+    switch (action) {
+      case _FileAction.open:
+        await service.openFile(
+          path: path,
+          directory: scope.basePath,
+          sourceNode: scope.nodeId,
+          preferLocal: true,
+        );
+      case _FileAction.reveal:
+        final address = await service.resolveFileAddress(
+          path: path,
+          directory: scope.basePath,
+        );
+        // Core keeps local files in place and materializes peer files on this device.
+        final local = await service.downloadWorkspaceFile(path: address);
+        final result = await app.runCoreCommand(
+          args: ['workspace', 'open-path', local, 'reveal'],
+        );
+        if (result is! Map) throw StateError('Invalid core command output');
+        final error = result['stderr']?.toString().trim();
+        if (error != null && error.isNotEmpty) throw StateError(error);
+    }
+  } catch (error) {
+    AppToastController.instance.show(
+      l10n.workspaceFileOperationFailed(error.toString()),
+    );
+  }
 }

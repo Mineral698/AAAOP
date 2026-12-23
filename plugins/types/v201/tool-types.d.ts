@@ -7,6 +7,7 @@ import type { AgentStatusResultData, AppListData, AppOperationData, AppUsageTime
  */
 export interface ToolResultMap {
   list_windows: JsonResultData;
+  capture_ui_frame: JsonResultData;
   focus_window: UIActionResultData;
   get_page_info: UIPageResultData;
   tap: UIActionResultData;
@@ -14,6 +15,7 @@ export interface ToolResultMap {
   click_element: UIActionResultData;
   set_input_text: UIActionResultData;
   press_key: UIActionResultData;
+  scroll: UIActionResultData;
   swipe: UIActionResultData;
   edge_execute: EdgePortResultData;
   io_execute: EdgePortResultData;

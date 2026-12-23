@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart';
 
@@ -45,6 +46,10 @@ class EnhancedTableBlock extends StatefulWidget {
 
 class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   final _scrollController = ScrollController();
+  late var _parsed = _parseTable(widget.tableText);
+  final _nodes = <String, Future<List<MarkdownNodeStable>>>{};
+  var _cells =
+      <(String, TextAlign, TextStyle?, Color), _MarkdownTableCellText>{};
   Timer? _copiedResetTimer;
   bool _copied = false;
 
@@ -52,7 +57,14 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   @override
   void didUpdateWidget(covariant EnhancedTableBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.splitMarkdownContent != widget.splitMarkdownContent) {
+      _nodes.clear();
+      _cells.clear();
+    }
     if (oldWidget.tableText != widget.tableText) {
+      _parsed = _parseTable(widget.tableText);
+      final retained = _parsed.rows.expand((row) => row).toSet();
+      _nodes.removeWhere((text, _) => !retained.contains(text));
       _copiedResetTimer?.cancel();
       _copied = false;
     }
@@ -81,9 +93,10 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   /// Keeps controls outside the scrolling, selectable cell content.
   @override
   Widget build(BuildContext context) {
-    final parsed = _parseTable(widget.tableText);
-    final rows = parsed.rows;
-    final alignments = parsed.alignments;
+    final rows = _parsed.rows;
+    final alignments = _parsed.alignments;
+    final previous = _cells;
+    _cells = {};
     if (rows.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -110,10 +123,14 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
     final bodyColor = transparentSurface || isDark
         ? Colors.transparent
         : theme.colorScheme.surface;
-    final bodyTextStyle = theme.textTheme.bodySmall?.copyWith(
-      color: widget.textColor,
-      height: tableLineHeight,
-    );
+    final bodyTextStyle = theme.textTheme.bodySmall
+        ?.copyWith(color: widget.textColor)
+        .merge(
+          MarkdownTypography.of(
+            context,
+            defaultStyle: const TextStyle(height: tableLineHeight),
+          ),
+        );
     final headerTextStyle = bodyTextStyle?.copyWith(
       fontWeight: OperitFontWeight.bold,
     );
@@ -123,6 +140,52 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
     );
     const copyButtonSize = 24.0;
     const copyButtonInset = 4.0;
+
+    /// Shares immutable cell configurations while each element owns its gestures.
+    Widget cell(int row, int column) {
+      final text = column < rows[row].length ? rows[row][column] : '';
+      final align = column < alignments.length
+          ? alignments[column]
+          : TextAlign.left;
+      final style = row == 0 ? headerTextStyle : bodyTextStyle;
+      final key = (text, align, style, widget.textColor);
+      final content = _cells.putIfAbsent(
+        key,
+        () =>
+            previous[key] ??
+            _MarkdownTableCellText(
+              text: text,
+              textAlign: align,
+              style: style,
+              textColor: widget.textColor,
+              nodes: _nodes.putIfAbsent(
+                text,
+                () => text.isEmpty
+                    ? Future.value(const [])
+                    : widget
+                          .splitMarkdownContent(text)
+                          .then(markdownNodesFromEvents),
+              ),
+            ),
+      );
+      if (text.isEmpty) return content;
+      // Give RenderTable a single, text-sized cell in row coordinates.
+      return Align(
+        widthFactor: 1,
+        alignment: switch (align) {
+          TextAlign.right => Alignment.centerRight,
+          TextAlign.center => Alignment.center,
+          _ => Alignment.centerLeft,
+        },
+        child: _TableCellSemantics(
+          header: row == 0,
+          column: column,
+          controller: _scrollController,
+          child: content,
+        ),
+      );
+    }
+
     final table = Table(
       key: ValueKey(maxColumns),
       defaultColumnWidth: const _MarkdownTableColumnWidth(),
@@ -152,17 +215,7 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
                           : tableCellHorizontalPadding,
                       tableCellVerticalPadding,
                     ),
-                    child: _MarkdownTableCellText(
-                      splitMarkdownContent: widget.splitMarkdownContent,
-                      text: columnIndex < rows[rowIndex].length
-                          ? rows[rowIndex][columnIndex]
-                          : '',
-                      textColor: widget.textColor,
-                      style: rowIndex == 0 ? headerTextStyle : bodyTextStyle,
-                      textAlign: columnIndex < alignments.length
-                          ? alignments[columnIndex]
-                          : TextAlign.left,
-                    ),
+                    child: cell(rowIndex, columnIndex),
                   ),
                 ),
             ],
@@ -276,6 +329,76 @@ class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
   }
 }
 
+/// Binds the semantic cell to its position, independently of cached text.
+class _TableCellSemantics extends SingleChildRenderObjectWidget {
+  const _TableCellSemantics({
+    required this.header,
+    required this.column,
+    required this.controller,
+    required super.child,
+  });
+
+  final bool header;
+  final int column;
+  final ScrollController controller;
+
+  /// Creates the accessibility boundary for this cell.
+  @override
+  _RenderTableCellSemantics createRenderObject(BuildContext context) =>
+      _RenderTableCellSemantics(this);
+
+  /// Refreshes the row and column when the table changes shape.
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTableCellSemantics renderObject,
+  ) {
+    renderObject.cell = this;
+    renderObject.markNeedsSemanticsUpdate();
+  }
+}
+
+class _RenderTableCellSemantics extends RenderProxyBox {
+  _RenderTableCellSemantics(this.cell);
+
+  _TableCellSemantics cell;
+
+  /// Move only the table, leaving the enclosing conversation in place.
+  void _reveal() {
+    cell.controller.position.ensureVisible(this, alignment: 0.5);
+  }
+
+  /// Keep header spans together and preserve independent actions in body cells.
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..isSemanticBoundary = true
+      ..isMergingSemanticsOfDescendants = cell.header
+      ..isHeader = cell.header
+      ..role = cell.header ? SemanticsRole.columnHeader : SemanticsRole.cell
+      ..sortKey = OrdinalSortKey(cell.column.toDouble())
+      ..onDidGainAccessibilityFocus = _reveal;
+  }
+
+  /// Allow traversal across the horizontal clip, but respect vertical clipping.
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    final clip = node.parentPaintClipRect;
+    if (config.isHidden &&
+        clip != null &&
+        clip.top < node.rect.bottom &&
+        clip.bottom > node.rect.top) {
+      config = config.copy()..isHidden = false;
+    }
+    super.assembleSemanticsNode(node, config, children);
+  }
+}
+
 /// Keeps prose compact while allowing indivisible formulas to fit their column.
 class _MarkdownTableColumnWidth extends IntrinsicColumnWidth {
   const _MarkdownTableColumnWidth();
@@ -339,14 +462,14 @@ class _MarkdownTableCellText extends StatefulWidget {
     required this.textColor,
     required this.style,
     required this.textAlign,
-    required this.splitMarkdownContent,
+    required this.nodes,
   });
 
   final String text;
   final Color textColor;
   final TextStyle? style;
   final TextAlign textAlign;
-  final MarkdownContentSplitter splitMarkdownContent;
+  final Future<List<MarkdownNodeStable>> nodes;
 
   @override
   State<_MarkdownTableCellText> createState() => _MarkdownTableCellTextState();
@@ -354,27 +477,6 @@ class _MarkdownTableCellText extends StatefulWidget {
 
 class _MarkdownTableCellTextState extends State<_MarkdownTableCellText> {
   final MarkdownLinkGestureOwner _gestures = MarkdownLinkGestureOwner();
-  late Future<List<MarkdownNodeStable>> _nodes;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void didUpdateWidget(covariant _MarkdownTableCellText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text) _load();
-  }
-
-  void _load() {
-    _nodes = widget.text.isEmpty
-        ? Future.value(const [])
-        : widget
-              .splitMarkdownContent(widget.text)
-              .then(markdownNodesFromEvents);
-  }
 
   @override
   void dispose() {
@@ -386,7 +488,7 @@ class _MarkdownTableCellTextState extends State<_MarkdownTableCellText> {
   @override
   Widget build(BuildContext context) => FutureBuilder<List<MarkdownNodeStable>>(
     key: ValueKey(widget.text),
-    future: _nodes,
+    future: widget.nodes,
     builder: (context, snapshot) {
       _gestures.beginFrame();
       try {

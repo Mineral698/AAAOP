@@ -19,6 +19,7 @@ class Residency {
 
   /// Disconnects callbacks before releasing window, application and tray resources.
   ~Residency() {
+    if (screen_cookie_) gtk_application_uninhibit(application_, screen_cookie_);
     if (view_ != nullptr) g_object_remove_weak_pointer(G_OBJECT(view_), reinterpret_cast<gpointer*>(&view_));
     if (window_ != nullptr) {
       g_signal_handlers_disconnect_by_data(window_, this);
@@ -162,15 +163,15 @@ class Residency {
     g_application_hold(G_APPLICATION(application_));
     menu_ = gtk_menu_new();
     g_object_ref_sink(menu_);
-    GtkWidget* open_item = gtk_menu_item_new_with_label(open.c_str());
-    GtkWidget* keep_core_item = gtk_menu_item_new_with_label(exit_keep_core.c_str());
-    GtkWidget* exit_item = gtk_menu_item_new_with_label(exit.c_str());
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), open_item);
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), keep_core_item);
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), exit_item);
-    g_signal_connect(open_item, "activate", G_CALLBACK(Open), this);
-    g_signal_connect(keep_core_item, "activate", G_CALLBACK(ExitKeepingCore), this);
-    g_signal_connect(exit_item, "activate", G_CALLBACK(Exit), this);
+    open_item_ = gtk_menu_item_new_with_label(open.c_str());
+    keep_core_item_ = gtk_menu_item_new_with_label(exit_keep_core.c_str());
+    exit_item_ = gtk_menu_item_new_with_label(exit.c_str());
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), open_item_);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), keep_core_item_);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), exit_item_);
+    g_signal_connect(open_item_, "activate", G_CALLBACK(Open), this);
+    g_signal_connect(keep_core_item_, "activate", G_CALLBACK(ExitKeepingCore), this);
+    g_signal_connect(exit_item_, "activate", G_CALLBACK(Exit), this);
     gtk_widget_show_all(menu_);
     indicator_ = APP_INDICATOR(g_object_new(APP_INDICATOR_TYPE,
         "id", "operit-core-runtime", "icon-name", "application-x-executable",
@@ -191,6 +192,17 @@ class Residency {
       g_signal_handler_disconnect(window_, engine_handler);
     }
     g_signal_connect(window_, "delete-event", G_CALLBACK(Close), this);
+  }
+
+  /// Updates existing GTK menu items without touching window or task state.
+  void UpdateMenuLabels(FlValue* arguments) {
+    if (menu_ == nullptr) throw std::logic_error("Keep-alive is not initialized");
+    const auto open = String(arguments, "openLabel");
+    const auto keep_core = String(arguments, "exitKeepCoreLabel");
+    const auto exit = String(arguments, "exitLabel");
+    gtk_menu_item_set_label(GTK_MENU_ITEM(open_item_), open.c_str());
+    gtk_menu_item_set_label(GTK_MENU_ITEM(keep_core_item_), keep_core.c_str());
+    gtk_menu_item_set_label(GTK_MENU_ITEM(exit_item_), exit.c_str());
   }
 
   /// Returns the actual tray capability and acknowledged work count.
@@ -326,6 +338,29 @@ class Residency {
         g_application_quit(G_APPLICATION(self->application_));
         return;
       }
+      if (method == "updateMenuLabels") {
+        self->UpdateMenuLabels(args);
+        fl_method_call_respond_success(call, nullptr, nullptr);
+        return;
+      }
+      if (method == "setKeepScreenOn") {
+        FlValue* enabled = fl_value_lookup_string(args, "enabled");
+        if (!enabled || fl_value_get_type(enabled) != FL_VALUE_TYPE_BOOL)
+          throw std::invalid_argument("Expected boolean enabled");
+        if (!self->application_) throw std::logic_error("Keep-alive is not initialized");
+        if (fl_value_get_bool(enabled)) {
+          if (!self->screen_cookie_) {
+            self->screen_cookie_ = gtk_application_inhibit(self->application_, self->window_,
+                GTK_APPLICATION_INHIBIT_IDLE, "AI task running");
+            if (!self->screen_cookie_) throw std::runtime_error("Display idle inhibition denied");
+          }
+        } else if (self->screen_cookie_) {
+          gtk_application_uninhibit(self->application_, self->screen_cookie_);
+          self->screen_cookie_ = 0;
+        }
+        fl_method_call_respond_success(call, nullptr, nullptr);
+        return;
+      }
       if (method == "publishWork") {
         self->PublishWork(args);
         fl_method_call_respond_success(call, nullptr, nullptr);
@@ -354,8 +389,12 @@ class Residency {
  private:
   FlView* view_;
   GtkWindow* window_ = nullptr;
+  guint screen_cookie_ = 0;
   GtkApplication* application_ = nullptr;
   GtkWidget* menu_ = nullptr;
+  GtkWidget* open_item_ = nullptr;
+  GtkWidget* keep_core_item_ = nullptr;
+  GtkWidget* exit_item_ = nullptr;
   AppIndicator* indicator_ = nullptr;
   bool available_ = false;
   std::set<std::string> leases_;

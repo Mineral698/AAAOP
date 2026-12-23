@@ -733,6 +733,12 @@ fn nested_value<'a>(mut value: Option<&'a Value>, path: &[Path]) -> Option<&'a V
 /// Declarative conveniences operate on the complete migration context.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Rule {
+    /// Rewrite existing optional boolean fields in array items, preserving missing and deleted paths.
+    SetArrayItemFields {
+        prefix: String,
+        array: String,
+        fields: Value,
+    },
     RenameKey {
         from: String,
         to: String,
@@ -785,9 +791,49 @@ fn record_values(value: &Value, identity: &str) -> Result<BTreeMap<String, Value
     Ok(records)
 }
 
+/// Project the same fields onto a complete record or a write to one of its descendants.
+fn set_array_item_fields(value: &mut Value, path: &[Path], array: &str, fields: &Value) {
+    // Missing paths must stay absent: a delete or a partial record rebuild must
+    // commute with migration. A stored null, unlike absence, is a value.
+    fn overlay(target: &mut Value, patch: &Value) {
+        if let Some(fields) = patch.as_object() {
+            for (name, nested) in fields {
+                if let Some(child) = target.get_mut(name) {
+                    overlay(child, nested);
+                }
+            }
+        } else if patch.is_boolean() && (target.is_boolean() || target.is_null()) {
+            *target = patch.clone();
+        }
+    }
+    let items = match path {
+        [] => value.get_mut(array).and_then(Value::as_array_mut),
+        [Path::Field(name)] if name == array => value.as_array_mut(),
+        [Path::Field(name), _, rest @ ..] if name == array => {
+            if let Some(patch) = nested_value(Some(fields), rest) {
+                overlay(value, patch);
+            }
+            return;
+        }
+        _ => None,
+    };
+    if let Some(items) = items {
+        for item in items {
+            overlay(item, fields);
+        }
+    }
+}
+
 impl Rule {
     fn data(&self, data: &mut Data) -> Result<()> {
         match self {
+            Self::SetArrayItemFields { prefix, array, fields } => {
+                for (key, value) in &mut data.values {
+                    if key.starts_with(prefix) {
+                        set_array_item_fields(value, &[], array, fields);
+                    }
+                }
+            }
             Self::RenameKey { from, to } => {
                 if data.values.contains_key(from) && data.values.contains_key(to) {
                     return Err("Key destination exists".into());
@@ -985,6 +1031,21 @@ impl Rule {
                 self.transaction(&mut expanded)?;
                 result.extend(expanded.edits);
                 continue;
+            }
+            if let Self::SetArrayItemFields { prefix, array, fields } = self {
+                match &mut source {
+                    Edit::Set { key, path, value } if key.starts_with(prefix) => {
+                        set_array_item_fields(value, path, array, fields);
+                    }
+                    Edit::ReplaceRecords { prefix: root, records } => {
+                        for (id, value) in records {
+                            if format!("{root}{id}").starts_with(prefix) {
+                                set_array_item_fields(value, &[], array, fields);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             if let Self::RenameField { key, from, to } = self {
                 if let Edit::Set {
@@ -1823,7 +1884,6 @@ impl SqlDataset<'_> {
         replay:impl FnOnce(&mut crate::SqliteStore::SqliteTransaction<'_>,&Snapshot)->std::result::Result<(),crate::SqliteStore::SqliteStoreError>)->Result<bool> {
         self.migrate_data(&mut initialization.data)?;
         if initialization.data.owner != self.owner || operation.domain != self.domain() { return Err("Initialization owner differs".into()); }
-        if self.coverage()?.contains(&operation.opId) { return Ok(false); }
         let source = Snapshot { damage: None, node: self.node.clone(), generation: 0,
             data: initialization.data, covered: initialization.covered };
         self.commit_snapshot("", std::borrow::Cow::Owned(source), initialization.definition, Some(operation), replay)
@@ -1843,16 +1903,25 @@ impl SqlDataset<'_> {
         let repaired = self.store.transaction(|tx| {
             let mut current = self.metadata_in(tx)?;
             if let Some(operation) = original {
-                // The initializer is immutable, but local edits continue during download and decoding.
-                // Select it under the same lock used to install it and replay uncovered local originals.
-                if current.covered.contains(&operation.opId)
-                    || source.data.restoration < current.data.restoration { return Ok(false); }
-                if let Some(previous) = if current.damage.is_none() { compaction::initialization(tx)? } else { None } {
-                    if source.data.restoration == current.data.restoration
-                        && !source.covered.contains(&previous.opId)
-                        && (current.data.revision.as_ref(), &previous.opId) >= (source.data.revision.as_ref(), &operation.opId) {
-                        return Ok(false);
+                if current.covered.contains(&operation.opId) { return Ok(false); }
+                let mut reject = source.data.restoration < current.data.restoration;
+                if source.data.restoration == current.data.restoration && current.damage.is_none() {
+                    // Only live records can be replayed after replacement. Incomparable sealed
+                    // histories must reach the consistency check with both baselines intact.
+                    tx.visitRows(compaction::SEALED_ORIGINALS, vec![], &mut |row| {
+                        reject |= !source.covered.contains(&row.valueAt(0)?.asString()?);
+                        Ok(())
+                    })?;
+                    if let Some(row) = tx.queryOne("SELECT operation_id FROM _operit_transaction_initialization WHERE id=1", vec![])? {
+                        let previous: String = row.get(0)?;
+                        reject |= !source.covered.contains(&previous)
+                            && (&current.data.revision, &previous) >= (&source.data.revision, &operation.opId);
                     }
+                }
+                if reject {
+                    // Acknowledge this envelope only. Its missing originals remain deliverable.
+                    compaction::seal(tx.raw(), operation)?;
+                    return Ok(false);
                 }
             } else if expected.is_empty() {
                 // Provisioning requires an empty database with no initialization or history.

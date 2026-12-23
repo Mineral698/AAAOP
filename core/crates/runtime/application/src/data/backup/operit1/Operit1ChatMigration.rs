@@ -144,11 +144,17 @@ fn rewriteOperit1ChatWorkspacePath(
     if path.is_empty() {
         return Ok(None);
     }
-    let path = operit_vfs::VfsPath::canonicalizeVfsPath(path)?;
+    // Preserve the source namespace until migration distinguishes app files from public storage.
+    let path = operit_vfs::VfsPath::normalizeVfsPath(path)?;
     if path == "/" {
         return Ok(None);
     }
-    fileImportPlan.rewritePath(&path).map(Some)
+    // Resource references use storage keys, but chat folders always require VFS addresses.
+    let target = fileImportPlan.rewritePath(&path)?;
+    if target.starts_with('/') {
+        return Ok(Some(target));
+    }
+    operit_vfs::VfsPath::runtimeDataPath(&target).map(Some)
 }
 
 /// Projects every supported Room schema into final chat records with genuine workspace identities.

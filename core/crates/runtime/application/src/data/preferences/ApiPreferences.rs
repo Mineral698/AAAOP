@@ -525,7 +525,7 @@ impl ApiPreferences {
         })
     }
 
-    /// Observes the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
+    /// Observes the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
     pub fn toolPkgPreHookTimeoutSecondsFlow(&self) -> Flow<i32> {
         self.apiDataStore.dataFlow().mapResult(|preferences| {
@@ -665,7 +665,7 @@ impl ApiPreferences {
         })
     }
 
-    /// Saves the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
+    /// Saves the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
     pub fn saveToolPkgPreHookTimeoutSeconds(
         &self,
@@ -758,7 +758,7 @@ impl ApiPreferences {
         Ok(SystemToolPrompts::getManageableToolPrompts(useEnglish))
     }
 
-    /// Reads the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
+    /// Reads the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
     pub fn getToolPkgPreHookTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
         let preferences = self.apiDataStore.data()?;

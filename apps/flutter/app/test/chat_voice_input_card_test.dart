@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/features/chat/voice_input/ChatVoiceInputCard.dart';
 import 'package:operit2/ui/features/chat/voice_input/ChatVoiceInputSession.dart';
 import 'package:operit2/ui/features/chat/voice_input/ChatVoiceWave.dart';
@@ -22,13 +25,26 @@ Future<void> _pumpSwitcher(
     MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
+      builder: (context, child) => OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: child!,
+      ),
       home: Scaffold(
-        body: Center(
+        body: Align(
+          alignment: Alignment.topCenter,
           child: SizedBox(
             width: 390,
             child: ChatVoiceInputSwitcher(
               session: session,
-              textStyle: const TextStyle(fontSize: 14, height: 20 / 14),
+              textStyle: const TextStyle(
+                fontFamily: 'VoiceCardTest',
+                fontSize: 14,
+                height: 20 / 14,
+              ),
               textOrigin: textOrigin,
               surfaceBottomInset: surfaceBottomInset,
               composer: composer,
@@ -78,6 +94,13 @@ final Finder _waveCanvas = find.byWidgetPredicate(
 
 void main() {
   late RecordPlatform originalPlatform;
+
+  // Use the application's real glyph widths for the wrapped configuration hint.
+  setUpAll(() async {
+    final font = FontLoader('VoiceCardTest')
+      ..addFont(rootBundle.load('assets/fonts/HarmonyOS_Sans_SC_Regular.ttf'));
+    await font.load();
+  });
 
   setUp(() {
     ClientLogger.initialize();

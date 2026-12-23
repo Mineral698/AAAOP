@@ -15,6 +15,8 @@ pub mod registry;
 pub mod tools;
 #[path = "../../common/ui_automation.rs"]
 mod ui_automation;
+#[cfg(test)]
+mod automation_worker_tests;
 mod ui_provider;
 
 pub use host_runtime_event::WindowsHostRuntimeEventHost;
@@ -62,7 +64,7 @@ pub fn createRuntimeHostManager(
     .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
     .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::from_command(
         provider_command.clone(),
-    ).with_window_previews(provider_command).with_surface_video(Arc::new(move || ui_provider::video_command(&video_directory)))))
+    ).with_window_previews(provider_command).with_surface_video(Arc::new(move |_| ui_provider::video_command(&video_directory)))))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(WindowsHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))

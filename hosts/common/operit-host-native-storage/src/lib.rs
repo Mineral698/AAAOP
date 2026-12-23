@@ -16,7 +16,7 @@ use operit_host_contract::{
     RuntimeSqliteTransaction, RuntimeStorageEntry, RuntimeStorageHost, RuntimeStorageWriteHost,
     RuntimeStorageWriteSession, SqliteRow, SqliteValue,
 };
-use rusqlite::types::Value;
+use rusqlite::types::{Value, ValueRef};
 
 #[derive(Clone, Debug)]
 pub struct NativeRuntimeStorageHost {
@@ -59,6 +59,10 @@ impl Drop for NativeRuntimeStorageWriteSession {
 }
 
 impl RuntimeStorageWriteSession for NativeRuntimeStorageWriteSession {
+    fn openStagedSqlite(&mut self) -> HostResult<Option<Box<dyn RuntimeSqliteConnection>>> {
+        openNativeDatabase(&self.temporaryPath).map(Some)
+    }
+
     /// Appends one chunk to the private staging file.
     fn writeChunk(&mut self, chunk: &[u8]) -> HostResult<()> {
         let file = self
@@ -356,6 +360,20 @@ impl NativeArchiveStagingHost {
         Ok(())
     }
 
+    /// Removes the empty placeholder while retaining its lease for a single picker rename.
+    pub fn claimImportPath(&self, archiveId: &str) -> HostResult<PathBuf> {
+        let path = self.uploadingArchivePath(archiveId)?;
+        let uploads = self.uploads.lock()
+            .map_err(|_| HostError::new("Archive staging upload state is poisoned"))?;
+        let upload = uploads.get(archiveId)
+            .ok_or_else(|| HostError::new("Unknown archive upload"))?;
+        if upload.sealed || upload.expectedByteLength.is_none() || fs::metadata(&path)?.len() != 0 {
+            return Err(HostError::new("Archive is not an empty pending import"));
+        }
+        fs::remove_file(&path)?;
+        Ok(path)
+    }
+
     /// Resolves one upload-in-progress path from a validated opaque archive ID.
     fn uploadingArchivePath(&self, archiveId: &str) -> HostResult<PathBuf> {
         self.validateArchiveId(archiveId)?;
@@ -554,7 +572,8 @@ impl NativeRuntimeStorageHost {
         if normalized == "workspaces" || normalized.starts_with("workspaces/") {
             return Ok(Some(self.workspaceRoot.as_path()));
         }
-        if ["runtime/data/chat_outputs", "runtime/data/chat_attachments", "runtime/data/attachment_sources"].iter().any(|root|
+        if ["runtime/data/chat_outputs", "runtime/data/chat_attachments", "runtime/data/attachment_sources",
+            operit_host_contract::RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH].iter().any(|root|
             normalized == *root || normalized.starts_with(&format!("{root}/")) || root.starts_with(&format!("{normalized}/"))) {
             return Ok(Some(self.runtimeRoot.as_path()));
         }
@@ -813,7 +832,7 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
             let Some(metadata) = operit_host_contract::FileScan::readPath(&prefixedPath(&storagePrefix, Path::new(&name)),
                 entry.metadata().map_err(|error| storageIoError("Inspect storage entry", &entry.path(), error)))? else { continue; };
             // Do not copy link targets or try reading sockets, devices and FIFOs as files.
-            if managedWorkspace && (isStorageLink(&metadata) || (!metadata.is_dir() && !metadata.is_file())) {
+            if isStorageLink(&metadata) || (managedWorkspace && !metadata.is_dir() && !metadata.is_file()) {
                 continue;
             }
             entries.push(RuntimeStorageEntry {
@@ -1087,12 +1106,16 @@ impl RuntimeSqliteHost for NativeRuntimeStorageHost {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let connection =
-            rusqlite::Connection::open(path).map_err(|error| HostError::new(error.to_string()))?;
-        // A synchronized record touches more statements than SQLite's default sixteen-entry cache.
-        connection.set_prepared_statement_cache_capacity(128);
-        Ok(Box::new(RusqliteRuntimeConnection { connection }))
+        openNativeDatabase(&path)
     }
+}
+
+fn openNativeDatabase(path: &Path) -> HostResult<Box<dyn RuntimeSqliteConnection>> {
+    let connection =
+        rusqlite::Connection::open(path).map_err(|error| HostError::new(error.to_string()))?;
+    // A synchronized record touches more statements than SQLite's default sixteen-entry cache.
+    connection.set_prepared_statement_cache_capacity(128);
+    Ok(Box::new(RusqliteRuntimeConnection { connection }))
 }
 
 struct RusqliteRuntimeConnection {
@@ -1219,9 +1242,11 @@ fn visitRows(
         let mut values = Vec::new();
         for index in 0..columns.len() {
             let value = row
-                .get::<_, Value>(index)
+                .get_ref(index)
                 .map_err(|error| HostError::new(error.to_string()))?;
-            values.push(fromRusqliteValue(value));
+            values.push(fromRusqliteValue(value).map_err(|error| {
+                HostError::new(format!("Invalid UTF-8 in SQLite column {}: {error}", columns[index]))
+            })?);
         }
         visitor(SqliteRow {
             columns: columns.clone(),
@@ -1241,14 +1266,15 @@ fn toRusqliteValue(value: SqliteValue) -> Value {
     }
 }
 
-fn fromRusqliteValue(value: Value) -> SqliteValue {
-    match value {
-        Value::Null => SqliteValue::Null,
-        Value::Integer(value) => SqliteValue::Integer(value),
-        Value::Real(value) => SqliteValue::Real(value),
-        Value::Text(value) => SqliteValue::Text(value),
-        Value::Blob(value) => SqliteValue::Blob(value),
-    }
+fn fromRusqliteValue(value: ValueRef<'_>) -> Result<SqliteValue, std::str::Utf8Error> {
+    // rusqlite's owned Value conversion panics on malformed SQLite TEXT.
+    Ok(match value {
+        ValueRef::Null => SqliteValue::Null,
+        ValueRef::Integer(value) => SqliteValue::Integer(value),
+        ValueRef::Real(value) => SqliteValue::Real(value),
+        ValueRef::Text(value) => SqliteValue::Text(std::str::from_utf8(value)?.to_owned()),
+        ValueRef::Blob(value) => SqliteValue::Blob(value.to_vec()),
+    })
 }
 
 #[cfg(test)]
@@ -1260,6 +1286,16 @@ mod tests {
     use operit_host_contract::{ArchiveStagingHost, RuntimeStorageHost, RuntimeStorageWriteHost};
 
     use super::{NativeArchiveStagingHost, NativeRuntimeStorageHost};
+
+    /// A malformed legacy TEXT row must return an error without killing the import worker.
+    #[test]
+    fn sqlite_invalid_text_returns_error_and_keeps_connection_usable() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let result = super::queryRowsConnection(&connection, "SELECT CAST(x'80' AS TEXT) AS content", vec![]);
+        assert!(result.is_err());
+        let rows = super::queryRowsConnection(&connection, "SELECT x'80', '聊天'", vec![]).unwrap();
+        assert_eq!(rows.len(), 1);
+    }
 
     /// Cached query metadata follows SQLite's automatic reprepare after an ALTER TABLE.
     #[test]

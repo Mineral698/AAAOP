@@ -42,6 +42,64 @@ use operit_util::TokenCacheManager::TokenCacheManager;
 
 const PROVIDER_TRANSPORT_LOG_TAG: &str = "ProviderTransport";
 
+/// Projects the final Chat or Responses request into the text consumed by the token estimator.
+pub(crate) struct RequestTokenInput {
+    history: Vec<(String, String)>,
+    tools: Option<String>,
+}
+
+impl RequestTokenInput {
+    /// Reads text blocks without charging binary media, opaque signatures or protocol envelopes as prose.
+    fn append_text(text: &mut String, value: &Value) {
+        match value {
+            Value::String(content) => text.push_str(content),
+            Value::Array(blocks) => {
+                for block in blocks {
+                    if let Some(content) = block["text"].as_str() { text.push_str(content); }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Extracts a function's public name and the exact arguments sent to the model.
+    fn append_function(text: &mut String, function: &Value) {
+        for key in ["name", "arguments"] {
+            if let Some(value) = function[key].as_str() { text.push_str(value); }
+        }
+    }
+
+    /// Preserves per-message boundaries for the existing prefix cache.
+    pub(crate) fn from_request(body: &Value, responses: bool) -> Self {
+        let mut history = Vec::new();
+        if let Some(instructions) = body["instructions"].as_str().filter(|s| !s.is_empty()) {
+            history.push(("system".into(), instructions.to_owned()));
+        }
+        let items = &body[if responses { "input" } else { "messages" }];
+        for item in items.as_array().expect("provider input is an array") {
+            let role = match item["role"].as_str() {
+                Some(role) => role,
+                None => item["type"].as_str().expect("Responses records have a type"),
+            };
+            let mut text = String::new();
+            for key in ["reasoning_content", "summary", "content", "output"] {
+                Self::append_text(&mut text, &item[key]);
+            }
+            if item["type"] == "function_call" { Self::append_function(&mut text, item); }
+            if let Some(calls) = item["tool_calls"].as_array() {
+                for call in calls { Self::append_function(&mut text, &call["function"]); }
+            }
+            history.push((role.to_owned(), text));
+        }
+        Self { history, tools: body.get("tools").map(Value::to_string) }
+    }
+
+    /// Only requests entering the transport advance the prefix cache.
+    pub(crate) fn count(&self, cache: &mut TokenCacheManager, update: bool) -> i64 {
+        cache.calculate_input_tokens(&self.history, self.tools.as_deref(), update)
+    }
+}
+
 #[derive(Clone)]
 pub struct OpenAIProvider {
     pub api_endpoint: String,
@@ -364,6 +422,14 @@ impl OpenAIProvider {
         state.reportedUsage = Some(reported);
     }
 
+    /// Slow Chat Completions requests can still be computing when the usual deadline expires.
+    fn first_output_deadline(&self) -> FirstOutputDeadline {
+        match self.provider_type.as_str() {
+            "OPENAI" | "OPENAI_GENERIC" => FirstOutputDeadline::unbounded(),
+            _ => FirstOutputDeadline::default(),
+        }
+    }
+
     /// Preserves the previous attempt's measurements before the provider retry loop continues.
     fn begin_usage_attempt(&self, retry: bool) {
         let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
@@ -569,33 +635,32 @@ impl OpenAIProvider {
             json_object.insert("stream_options".to_string(), json!({"include_usage": true}));
         }
 
-        let mut request_object = Value::Object(json_object);
-        let json_object = request_object
-            .as_object_mut()
-            .expect("provider request remains an object");
+        self.apply_model_parameters(&mut json_object, &request.model_parameters);
+        self.add_model_input(&mut json_object, chat_history, &request.available_tools, request.preserve_think_in_history);
+        Ok(Value::Object(json_object))
+    }
 
-        self.apply_model_parameters(json_object, &request.model_parameters);
-
-        let effectiveEnableToolCall = self.enable_tool_call && !request.available_tools.is_empty();
-        let mut toolsJson = None;
-        if effectiveEnableToolCall {
-            let tools = StructuredToolCallBridge::buildToolsArray(Some(&request.available_tools));
-            toolsJson = Some(tools.to_string());
-            json_object.insert("tools".to_string(), tools);
-            json_object.insert("tool_choice".to_string(), json!("auto"));
+    /// Uses the same protocol, media conversion and tool visibility for sending and preflight.
+    pub(crate) fn add_model_input(
+        &self,
+        fields: &mut Map<String, Value>,
+        history: &[PromptTurn],
+        tools: &[ToolPrompt],
+        preserve_thinking: bool,
+    ) {
+        if self.enable_tool_call && !tools.is_empty() {
+            fields.insert("tools".into(), StructuredToolCallBridge::buildToolsArray(Some(tools)));
+            fields.insert("tool_choice".into(), json!("auto"));
         }
-
-        let preserve_think_in_history =
-            request.preserve_think_in_history || self.preserve_reasoning_content;
-        let (messagesArray, _) = self.build_messages_and_count_tokens(
-            chat_history,
-            self.enable_tool_call,
-            toolsJson.as_deref(),
-            preserve_think_in_history,
-        )?;
-        json_object.insert("messages".to_string(), messagesArray);
-
-        Ok(request_object)
+        let compiled = self.prepare_history_for_provider(history, self.enable_tool_call);
+        let preserve = preserve_thinking || self.preserve_reasoning_content;
+        let mut messages = if self.use_responses_api {
+            StructuredToolCallBridge::buildResponsesMessages(compiled, preserve, self.enable_tool_call)
+        } else {
+            StructuredToolCallBridge::buildMessagesValueFromCompiled(compiled, preserve, self.enable_tool_call)
+        };
+        self.rewrite_message_media_content(&mut messages);
+        fields.insert("messages".into(), messages);
     }
 
     pub fn create_request_body_internal(
@@ -623,105 +688,20 @@ impl OpenAIProvider {
         }
     }
 
-    pub fn comparable_role_for_turn(&self, turn: &PromptTurn) -> &'static str {
-        turn.role()
-    }
-
-    pub fn provider_role_for_turn(&self, turn: &PromptTurn) -> &'static str {
-        match turn.kind {
-            PromptTurnKind::SYSTEM => "system",
-            PromptTurnKind::USER | PromptTurnKind::SUMMARY | PromptTurnKind::SWITCH | PromptTurnKind::TOOL_RESULT => "user",
-            PromptTurnKind::ASSISTANT | PromptTurnKind::TOOL_CALL => "assistant",
-        }
-    }
-
-    pub fn comparable_content_for_turn(
-        &self,
-        turn: &PromptTurn,
-        preserve_think_in_history: bool,
-    ) -> String {
-        let parts: Vec<_> = turn.parts.iter().filter(|part| preserve_think_in_history || part.kind != operit_model::MessagePart::MessagePartKind::Thinking).collect();
-        format!("{}{}", turn.content, serde_json::to_string(&parts).expect("semantic history serializes"))
-    }
-
-    pub fn build_comparable_history(
-        &self,
-        chat_history: &[PromptTurn],
-        preserve_think_in_history: bool,
-    ) -> Vec<(String, String)> {
-        chat_history
-            .iter()
-            .map(|turn| {
-                (
-                    self.comparable_role_for_turn(turn).to_string(),
-                    self.comparable_content_for_turn(turn, preserve_think_in_history),
-                )
-            })
-            .collect()
-    }
-
-    pub fn build_effective_history(&self, chat_history: &[PromptTurn]) -> Vec<PromptTurn> {
-        chat_history.to_vec()
-    }
-
+    /// Compiles semantic turns once before the provider chooses its wire format.
     pub fn prepare_history_for_provider(
         &self,
         chat_history: &[PromptTurn],
         use_tool_call: bool,
     ) -> Vec<PromptTurn> {
-        StructuredToolCallBridge::compileHistoryForProvider(
-            &self.build_effective_history(chat_history),
-            use_tool_call,
-        )
+        StructuredToolCallBridge::compileHistoryForProvider(chat_history, use_tool_call)
     }
 
-    pub fn calculate_and_store_input_tokens(
-        &self,
-        provider_ready_history: &[PromptTurn],
-        tools_json: Option<&str>,
-        preserve_think_in_history: bool,
-    ) -> i64 {
-        let comparable_history =
-            self.build_comparable_history(provider_ready_history, preserve_think_in_history);
-        if let Ok(mut state) = self.state.lock() {
-            let token_count = state.tokenCacheManager.calculate_input_tokens(
-                &comparable_history,
-                tools_json,
-                true,
-            );
-            state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
-            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
-            token_count
-        } else {
-            0
-        }
-    }
-
-    pub fn build_messages_and_count_tokens(
-        &self,
-        chat_history: &[PromptTurn],
-        use_tool_call: bool,
-        tools_json: Option<&str>,
-        preserve_think_in_history: bool,
-    ) -> Result<(Value, i64), AiServiceError> {
-        let provider_ready_history = self.prepare_history_for_provider(chat_history, use_tool_call);
-        let token_count = self.calculate_and_store_input_tokens(
-            &provider_ready_history,
-            tools_json,
-            preserve_think_in_history,
-        );
-        let mut messages_array = StructuredToolCallBridge::buildMessagesValueFromCompiled(
-            provider_ready_history,
-            preserve_think_in_history,
-            use_tool_call,
-        );
-        if !self.use_responses_api {
-            if let Some(messages) = messages_array.as_array_mut() {
-                for message in messages { message.as_object_mut().expect("message is an object").remove("operit_provider_data"); }
-            }
-        }
-        self.rewrite_message_media_content(&mut messages_array);
-        Ok((messages_array, token_count))
+    /// Estimates a completed input without mutating reported usage or cache history.
+    pub(crate) fn estimate_request(&self, body: &Value) -> i64 {
+        let input = RequestTokenInput::from_request(body, self.use_responses_api);
+        let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
+        input.count(&mut state.tokenCacheManager, false)
     }
 
     /// Takes ownership of a message's string content field, restoring any other value untouched.
@@ -1282,6 +1262,14 @@ impl OpenAIProvider {
             || normalizedFinishReason.eq_ignore_ascii_case("none")
         {
             return;
+        }
+        if state.regularContentDeltaCount == 0 && !self.hasOpenToolCalls(state) {
+            AppLogger::v_with_level(
+                "ProviderTransport",
+                &format!("provider.stream.no_text providerModel={} finishReason={:?} hasModelOutput={}",
+                    self.provider_model(), normalizedFinishReason, state.hasModelOutput),
+                operit_util::AppLogger::VERBOSE_LEVEL_3,
+            );
         }
         state.streamCompletionConfirmed = true;
 
@@ -2114,33 +2102,9 @@ impl AIService for OpenAIProvider {
         chat_history: &[PromptTurn],
         available_tools: &[ToolPrompt],
     ) -> Result<i64, AiServiceError> {
-        let history_chars: usize = chat_history.iter().map(|turn| turn.content.len()).sum();
-        let tool_chars: usize = available_tools
-            .iter()
-            .map(|tool| tool.name.len() + tool.description.len() + tool.parameters.len())
-            .sum();
-        let provider_ready_history = self.prepare_history_for_provider(
-            chat_history,
-            self.enable_tool_call,
-        );
-        let tools_json = if available_tools.is_empty() {
-            None
-        } else {
-            Some(StructuredToolCallBridge::buildToolsArray(Some(available_tools)).to_string())
-        };
-        let comparable_history =
-            self.build_comparable_history(&provider_ready_history, self.preserve_reasoning_content);
-        let token_count = if let Ok(mut state) = self.state.lock() {
-            state.tokenCacheManager.calculate_input_tokens(
-                &comparable_history,
-                tools_json.as_deref(),
-                false,
-            )
-        } else {
-            0
-        };
-        let _ = (history_chars, tool_chars);
-        Ok(token_count)
+        let mut fields = Map::new();
+        self.add_model_input(&mut fields, chat_history, available_tools, false);
+        Ok(self.estimate_request(&Value::Object(fields)))
     }
 }
 
@@ -2152,7 +2116,10 @@ impl OpenAIProvider {
         request_body: Value,
     ) -> Result<Box<dyn AiResponseStream>, AiServiceError> {
         {
+            let input = RequestTokenInput::from_request(&request_body, self.use_responses_api);
             let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
+            state.inputTokenCount = input.count(&mut state.tokenCacheManager, true);
+            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
             state.reportedUsage = None;
             state.previousAttemptUsage.clear();
             state.cacheWriteInputTokenCount = 0;
@@ -2192,7 +2159,7 @@ impl OpenAIProvider {
                                 ),
                                 operit_util::AppLogger::VERBOSE_LEVEL_3,
                             );
-                            let first_output = FirstOutputDeadline::default();
+                            let first_output = provider.first_output_deadline();
                             let result = first_output
                                 .run(async {
                                     let response = provider
@@ -2205,7 +2172,7 @@ impl OpenAIProvider {
                                     let status = response.status();
                                     if !status.is_success() {
                                         let body = provider.readResponseText(response).await?;
-                                        return Err(AiServiceError::RequestFailed(format!("{status}: {body}")));
+                                        return Err(completionHttpError(status, body));
                                     }
                                     provider
                                         .read_streaming_response(
@@ -2232,7 +2199,7 @@ impl OpenAIProvider {
                                             error,
                                         ),
                                     );
-                                    if !enable_retry
+                                    if !enable_retry || matches!(error, AiServiceError::ContextLimit(_))
                                         || retryCount
                                             > super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                                     {
@@ -2305,7 +2272,7 @@ impl OpenAIProvider {
             let mut retryCount = 0;
             loop {
                 self.begin_usage_attempt(retryCount > 0);
-                let first_output = FirstOutputDeadline::default();
+                let first_output = self.first_output_deadline();
                 let result = first_output
                     .run(async {
                         let response = self
@@ -2318,7 +2285,7 @@ impl OpenAIProvider {
                         let status = response.status();
                         if !status.is_success() {
                             let message = self.readResponseText(response).await?;
-                            return Err(AiServiceError::RequestFailed(format!("{status}: {message}")));
+                            return Err(completionHttpError(status, message));
                         }
                         let json = self.readResponseJson(response).await?;
                         if let Some(usage) = json.get("usage") {
@@ -2334,7 +2301,7 @@ impl OpenAIProvider {
                     }
                     Err(error) => {
                         let errorText = retry_error_text(&error);
-                        if !enable_retry {
+                        if !enable_retry || matches!(error, AiServiceError::ContextLimit(_)) {
                             return Err(error);
                         }
                         let newRetryCount = retryCount + 1;
@@ -2474,6 +2441,27 @@ fn extract_native_tool_calls(value: &Value) -> Result<Vec<AiResponseEvent>, AiSe
         Some(calls) => super::ProviderResponse::native_tool_calls(calls),
         None => Ok(Vec::new()),
     }
+}
+
+/// Recognize explicit context errors and the exact OpenAI diagnostic used by generic gateways.
+fn completionHttpError(status: http::StatusCode, body: String) -> AiServiceError {
+    if matches!(status.as_u16(), 400 | 413 | 422) {
+        if let Ok(payload) = serde_json::from_str::<Value>(&body) {
+            let error = &payload["error"];
+            let limit = error["message"].as_str()
+                .and_then(|message| message.strip_prefix("This model's maximum context length is "))
+                .and_then(|suffix| suffix.split_once(" tokens."))
+                .and_then(|(number, _)| number.parse::<u64>().ok())
+                .filter(|number| *number > 0);
+            if let Some(limit) = limit {
+                return AiServiceError::ContextLimit(limit.to_string());
+            }
+            if matches!(error["code"].as_str(), Some("context_length_exceeded" | "context_window_exceeded")) {
+                return AiServiceError::ContextLimit(String::new());
+            }
+        }
+    }
+    AiServiceError::RequestFailed(format!("{status}: {body}"))
 }
 
 /// Records a final request failure before closing channels; cancellation remains a separate lifecycle.

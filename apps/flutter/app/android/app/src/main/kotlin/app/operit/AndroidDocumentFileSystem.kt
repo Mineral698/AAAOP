@@ -46,6 +46,9 @@ class AndroidDocumentFileSystem(
     private val peers = java.util.concurrent.ConcurrentHashMap<String, DocumentTerminalBridge>()
 
     private companion object {
+        /** Adds status flags to a borrowed provider descriptor and returns errno on failure. */
+        @JvmStatic private external fun addStatusFlags(fd: Int, flags: Int): Int
+
         // Document providers may auto-rename when two callers create the same name.
         val documentCreationLock = Any()
         // Open flags on the wire are independent of ARM32, ARM64 and x86 Linux ABI constants.
@@ -70,7 +73,9 @@ class AndroidDocumentFileSystem(
                 try { terminalStat(source, data) } catch (error: Exception) { descriptor.close(); throw error }
             }
             3 -> {
-                val children = source.children()
+                val children = source.children().filter { child ->
+                    child.file == null || !OsConstants.S_ISLNK(Os.lstat(child.file.path).st_mode)
+                }
                 data.writeInt(children.size)
                 for (child in children) {
                     terminalStat(child, data)
@@ -111,7 +116,7 @@ class AndroidDocumentFileSystem(
         data.writeLong(stat.getLong("size"))
         val modified = stat.getString("lastModified")
         data.writeLong(if (modified.isEmpty()) 0 else modified.toLong())
-        val writable = stat.getString("permissions").contains('w') && documents.hasWriteGrant(source.tree!!)
+        val writable = stat.getString("permissions").contains('w') && (source.file != null || documents.hasWriteGrant(source.tree!!))
         data.writeLong(((if (directory) OsConstants.S_IFDIR or 365 else OsConstants.S_IFREG or 292) or
             (if (writable) 128 else 0)).toLong())
         data.writeLong(source.locator().hashCode().toLong() and 0xffffffffL)
@@ -312,7 +317,6 @@ class AndroidDocumentFileSystem(
     private inner class Node(val tree: String?, val relative: String, val file: File?, val knownId: String? = null) {
         /** Opens an actual provider descriptor; no file data passes through a staging directory. */
         fun terminalOpen(flags: Int): ParcelFileDescriptor = synchronized(if (flags and TERMINAL_CREATE != 0) documentCreationLock else this) {
-            require(file == null) { "Terminal document bridge requires a resource" }
             val exists = existence().getBoolean("exists")
             if (exists && flags and (TERMINAL_CREATE or TERMINAL_EXCLUSIVE) == (TERMINAL_CREATE or TERMINAL_EXCLUSIVE))
                 throw ErrnoException("open", OsConstants.EEXIST)
@@ -335,20 +339,33 @@ class AndroidDocumentFileSystem(
                 flags and TERMINAL_TRUNCATE != 0 -> "rwt"
                 else -> "rw"
             }
+            val status = (if (flags and TERMINAL_APPEND != 0) OsConstants.O_APPEND else 0) or
+                (if (flags and TERMINAL_NONBLOCK != 0) OsConstants.O_NONBLOCK else 0)
+            if (file != null) {
+                val access = flags and OsConstants.O_ACCMODE
+                val truncate = if (flags and TERMINAL_TRUNCATE != 0) OsConstants.O_TRUNC else 0
+                val fd = Os.open(file.path, access or truncate or status or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 0)
+                return@synchronized try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
+            }
             val descriptor = documents.descriptor(tree!!, documentId(), mode)
-            try {
-                val current = Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0)
-                val status = current or (if (flags and TERMINAL_APPEND != 0) OsConstants.O_APPEND else 0) or
-                    (if (flags and TERMINAL_NONBLOCK != 0) OsConstants.O_NONBLOCK else 0)
-                Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_SETFL, status)
-                descriptor
-            } catch (error: Exception) { descriptor.close(); throw error }
+            if (status != 0) {
+                val errno = addStatusFlags(descriptor.fd, status)
+                if (errno != 0) {
+                    descriptor.close()
+                    throw ErrnoException("fcntl", errno)
+                }
+            }
+            descriptor
         }
 
         /** Uses the provider's rename primitive and rejects unsupported replacement or cross-directory moves. */
         fun terminalRename(destination: Node) {
             writable()
             destination.writable()
+            if (file != null && destination.file != null) {
+                Os.rename(file.path, destination.file.path)
+                return
+            }
             require(relative.isNotEmpty() && destination.relative.isNotEmpty()) { "Cannot rename a document mount root" }
             if (tree != destination.tree || parent().relative != destination.parent().relative)
                 throw ErrnoException("rename", OsConstants.EXDEV)
@@ -506,12 +523,14 @@ class AndroidDocumentFileSystem(
             .put("permissions", if (metadata.writable) "rw" else "r-")
     }
 
-    private fun readBounded(input: InputStream, maximum: Long): ByteArray {
+    /** Checks the caller's deadline between chunks without changing the byte limit. */
+    private fun readBounded(input: InputStream, maximum: Long, beforeRead: () -> Unit = {}): ByteArray {
         require(maximum in 0..Int.MAX_VALUE.toLong()) { "Invalid read size limit" }
         val output = java.io.ByteArrayOutputStream()
         val buffer = ByteArray(64 * 1024)
         var remaining = maximum
         while (remaining > 0) {
+            beforeRead()
             val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
             if (count < 0) break
             output.write(buffer, 0, count)
@@ -575,6 +594,14 @@ class AndroidDocumentFileSystem(
     }
     /** Shares the match budget across files and stops document traversal when it is exhausted. */
     private fun grep(request: JSONObject): JSONObject {
+        val deadline = request.getLong("deadlineMs")
+        /** Stop traversal, reads and matching under the same deadline as the calling tool. */
+        fun checkDeadline() {
+            if (System.currentTimeMillis() >= deadline) {
+                throw java.util.concurrent.TimeoutException("grep_code timed out. Narrow the search path or file pattern.")
+            }
+        }
+        checkDeadline()
         val pattern = Regex(request.getString("pattern"), if (request.optBoolean("caseInsensitive")) setOf(RegexOption.IGNORE_CASE) else emptySet())
         val filter = glob(request.optString("filePattern", "*").ifEmpty { "*" }, false)
         val matches = JSONArray()
@@ -582,17 +609,22 @@ class AndroidDocumentFileSystem(
         val context = request.optInt("contextLines", 0).coerceIn(0, 1000)
         var total = 0
         var searched = 0
-        walk(node(request.getString("path")), -1, { total < maximum }) { current, relative ->
+        walk(node(request.getString("path")), -1, { checkDeadline(); total < maximum }) { current, relative ->
             if (total < maximum && !current.stat().getBoolean("isDirectory") && (filter.matches(current.name()) || filter.matches(relative))) {
                 // Bound individual search reads so a provider cannot exhaust the runtime heap.
-                val bytes = current.input().use { readBounded(it, 8L * 1024 * 1024 + 1) }
+                checkDeadline()
+                val bytes = current.input().use { readBounded(it, 8L * 1024 * 1024 + 1, ::checkDeadline) }
+                checkDeadline()
                 require(bytes.size <= 8 * 1024 * 1024) { "Document exceeds the 8 MiB content-search limit: ${current.name()}" }
                 val text = bytes.toString(Charsets.UTF_8)
                 searched++
                 if (!text.contains('\u0000')) {
                     val lines = text.lines()
                     val hits = JSONArray()
-                    for ((index, line) in lines.withIndex()) if (total < maximum && pattern.containsMatchIn(line)) {
+                    for ((index, line) in lines.withIndex()) {
+                        if (total >= maximum) break
+                        checkDeadline()
+                        if (!pattern.containsMatchIn(line)) continue
                         val hit = JSONObject().put("lineNumber", index + 1).put("lineContent", line)
                         hit.put("matchContext", if (context == 0) JSONObject.NULL else lines.subList(maxOf(0, index - context), minOf(lines.size, index + context + 1)).joinToString("\n"))
                         hits.put(hit)
@@ -602,6 +634,7 @@ class AndroidDocumentFileSystem(
                 }
             }
         }
+        checkDeadline()
         return JSONObject().put("matches", matches).put("totalMatches", total).put("filesSearched", searched)
     }
     private fun archive(source: Node, relative: String, zip: ZipOutputStream, depth: Int, seen: MutableSet<String>) {
