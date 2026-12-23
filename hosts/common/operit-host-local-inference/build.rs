@@ -128,13 +128,10 @@ fn main() {
                 .join("target/local-llm")
                 .join(format!("{:016x}", std::hash::Hasher::finish(&build_id))),
         );
-        let profile_dir = out_dir
-            .ancestors()
-            .nth(3)
-            .expect("Cargo OUT_DIR must be under the profile build directory");
+        let profile_dir = cargo_profile_dir(&out_dir);
         if shared {
             // Place the shared engine beside Cargo's executable and bridge artifacts.
-            config.define("OPERIT_LOCAL_LLM_RUNTIME_DIR", profile_dir);
+            config.define("OPERIT_LOCAL_LLM_RUNTIME_DIR", &profile_dir);
         }
         let output = config.build();
         let build = output.join("build");
@@ -202,6 +199,16 @@ fn main() {
             }
         }
     }
+}
+
+/// Returns Cargo's profile directory for both classic and hashed package layouts.
+fn cargo_profile_dir(out_dir: &std::path::Path) -> std::path::PathBuf {
+    out_dir
+        .ancestors()
+        .find(|path| path.file_name().and_then(|name| name.to_str()) == Some("build"))
+        .and_then(|build_dir| build_dir.parent())
+        .map(std::path::Path::to_path_buf)
+        .expect("Cargo OUT_DIR must be under the profile build directory")
 }
 
 /// Reads explicit backend build switches and rejects misspelled values.
