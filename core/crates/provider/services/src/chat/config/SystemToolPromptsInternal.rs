@@ -1049,6 +1049,18 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
+                    "scroll",
+                    "Scroll the content and observe again. Omit both coordinates for the center.",
+                    "",
+                    vec![
+                        param("direction", "string", "Viewport direction (up/down/left/right)", true, None),
+                        param("x", "integer", "Optional pane x", false, None),
+                        param("y", "integer", "Optional pane y", false, None),
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
                     "swipe",
                     "Swipe from start to end coordinates.",
                     "",
@@ -1107,19 +1119,6 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                     "",
                 ),
-                tool(
-                    "run_ui_subagent",
-                    "Run a lightweight UI automation subagent.",
-                    "",
-                    vec![
-                        param("intent", "string", "task description", true, None),
-                        param("max_steps", "integer", "optional", false, Some("20".to_string())),
-                        param("agent_id", "string", "optional, reuse agent session id. If omitted or 'default', uses the main screen. If provided and not 'default', the requested virtual screen session must be active/available; otherwise the run fails.", false, None),
-                        param("target_app", "string", "optional, target app package name", false, None)
-                    ],
-                    "",
-                    "",
-                )
             ],
             "",
         ),
@@ -2319,6 +2318,18 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                 ),
                 tool(
+                    "scroll",
+                    "滚动后重新观察。省略坐标时滚动窗口中心。",
+                    "",
+                    vec![
+                        param("direction", "string", "滚动方向 (up/down/left/right)", true, None),
+                        param("x", "integer", "可选，区域 x 坐标", false, None),
+                        param("y", "integer", "可选，区域 y 坐标", false, None),
+                    ],
+                    "",
+                    "",
+                ),
+                tool(
                     "swipe",
                     "执行滑动手势。",
                     "",
@@ -2377,19 +2388,6 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
                     "",
                     "",
                 ),
-                tool(
-                    "run_ui_subagent",
-                    "运行轻量 UI 自动化子代理。",
-                    "",
-                    vec![
-                        param("intent", "string", "任务描述", true, None),
-                        param("max_steps", "integer", "可选", false, Some("20".to_string())),
-                        param("agent_id", "string", "可选，可复用的 agent 会话 ID。不传或传 'default' 时使用主屏幕；传入且不为 'default' 时表示请求使用对应的虚拟屏幕会话，虚拟屏幕必须处于可用状态，否则本次运行将失败。", false, None),
-                        param("target_app", "string", "可选，目标应用包名", false, None)
-                    ],
-                    "",
-                    "",
-                )
             ],
             "",
         ),

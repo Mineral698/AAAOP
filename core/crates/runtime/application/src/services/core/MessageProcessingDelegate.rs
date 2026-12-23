@@ -1223,6 +1223,21 @@ impl MessageProcessingDelegate {
         true
     }
 
+    /// Exposes the current revision's display stream without copying the growing response.
+    #[allow(non_snake_case)]
+    pub(crate) fn activeDisplayStream(
+        &self,
+        chatId: String,
+    ) -> Option<(i64, i32, CoreStream<MarkdownStreamEvent>)> {
+        self.withExistingRuntime(Some(chatId), |runtime| {
+            let message = runtime.activeStreamingAiMessage.as_ref()?;
+            if runtime.isCancelling || !runtime.currentTurnOptions.persistTurn || message.completedAt > 0 {
+                return None;
+            }
+            Some((message.timestamp, message.selectedVariantIndex, message.contentStream.clone()?))
+        }).flatten()
+    }
+
     /// Clones the active provider response stream for internal runtime coordination.
     #[allow(non_snake_case)]
     pub(crate) fn activeResponseStreamForChat(
@@ -1463,6 +1478,7 @@ impl MessageProcessingDelegate {
     fn startChatExecution(
         &mut self,
         chatId: String,
+        activationChatId: String,
         title: String,
     ) -> crate::services::WorkActivityService::WorkRequestGuard {
         let workId = uuid::Uuid::new_v4().to_string();
@@ -1474,6 +1490,7 @@ impl MessageProcessingDelegate {
         crate::services::WorkActivityService::beginWork(
             workId.clone(),
             chatId.clone(),
+            activationChatId,
             title.clone(),
             turnId,
             startedAtMillis,
@@ -1958,10 +1975,18 @@ impl MessageProcessingDelegate {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         self.resetCurrentTurnToolInvocationCount(chatId.clone());
-        let workTitle = request.chatHistoryDelegate.chatHistoriesFlow().value().into_iter()
-            .find(|history| history.id == chatId)
+        let histories = request.chatHistoryDelegate.chatHistoriesFlow().value();
+        let findHistory = |id: &str| histories.iter().find(|history| history.id == id)
             .ok_or_else(|| operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
-                format!("Work conversation metadata is missing: {chatId}")))?.title;
+                format!("Work conversation metadata is missing: {id}")));
+        let execution = findHistory(&chatId)?;
+        let presentation = match &request.turnOptions.workParentChatId {
+            None => execution,
+            Some(id) if execution.parentChatId.as_ref() == Some(id) => findHistory(id)?,
+            Some(_) => return Err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
+                "Work presentation requires the execution chat's actual parent".to_string())),
+        };
+        let workTitle = &presentation.title;
         let workTitle = format!("{} · {}", workTitle,
             originalMessageText.chars().map(|character| if character.is_control() { ' ' } else { character }).take(80).collect::<String>());
         let turnId = self.beginChatTurn(
@@ -1993,7 +2018,7 @@ impl MessageProcessingDelegate {
             })));
             runtime.cancellationToken.clone()
         });
-        let mut workGuard = self.startChatExecution(chatId.clone(), workTitle);
+        let mut workGuard = self.startChatExecution(chatId.clone(), presentation.id.clone(), workTitle);
 
         let mut finalMessageContent = if request.turnOptions.continuation.is_some() {
             String::new()

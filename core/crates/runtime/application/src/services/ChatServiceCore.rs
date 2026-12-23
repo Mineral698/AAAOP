@@ -609,13 +609,8 @@ impl ChatServiceCore {
                     .find(|chat| chat.id == chatId)
                 {
                     // Navigation restores counters without invalidating a computed context.
-                    let breakdown = delegate.tokenStatisticsDelegate
-                        .getLastContextBreakdown(Some(chat.id.clone()));
-                    let windowSize = if breakdown.is_some() {
-                        delegate.tokenStatisticsDelegate.getLastCurrentWindowSize(Some(chat.id.clone()))
-                    } else {
-                        chat.currentWindowSize
-                    };
+                    let (windowSize, breakdown) = delegate.tokenStatisticsDelegate
+                        .windowFlow(chat.id.clone()).value().1.unwrap_or((chat.currentWindowSize, None));
                     delegate.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
                         Some(chat.id),
                         chat.inputTokens,
@@ -1671,13 +1666,13 @@ impl ChatServiceCore {
     #[allow(non_snake_case)]
     pub async fn insertSummary(&mut self, message: ChatMessage) -> bool {
         if message.sender != "user" && message.sender != "ai" {
-            return self.summaryInsertionFailed(None, "只能在用户或 AI 消息处插入总结".to_string());
+            return self.summaryInsertionFailed(None, "chat.summary.position".to_string());
         }
         let Some(currentChatId) = self.chatHistoryDelegate.currentChatIdFlow.value() else {
-            return self.summaryInsertionFailed(None, "当前没有打开的对话".to_string());
+            return self.summaryInsertionFailed(None, "chat.summary.unavailable".to_string());
         };
         let Some(mut enhancedAiService) = self.newEnhancedAiServiceForChat(&currentChatId) else {
-            return self.summaryInsertionFailed(Some(currentChatId), "AI 服务尚未就绪".to_string());
+            return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".to_string());
         };
         self.messageProcessingDelegate
             .setInputProcessingStateForChat(
@@ -1703,7 +1698,7 @@ impl ChatServiceCore {
             .filter(|message| matches!(message.sender.as_str(), "user" | "ai" | "switch"))
             .collect::<Vec<_>>();
         if messagesToSummarize.is_empty() {
-            return self.summaryInsertionFailed(Some(currentChatId), "所选位置之前没有可总结的消息".to_string());
+            return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string());
         }
         let configuration = match enhancedAiService.resolveChatConfigurationForOptions(
             &operit_providers::chat::EnhancedAIService::SendMessageOptions {
@@ -1719,7 +1714,7 @@ impl ChatServiceCore {
         // Generation must not persist a summary boundary before valid content exists.
         let chat = match self.chatHistoryDelegate.chatHistoryManager.loadChatHistory(currentChatId.clone()) {
             Ok(Some(chat)) => chat,
-            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "对话不存在".into()),
+            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.unavailable".into()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error.to_string()),
         };
         let summaryOptions = operit_providers::chat::EnhancedAIService::SummaryConversationOptions {
@@ -1738,11 +1733,12 @@ impl ChatServiceCore {
             None,
             None,
             std::sync::Arc::new(move |error| {
-                summaryToast.set_value(Some(format!("上下文压缩：{error}")));
+                AppLogger::w("ChatSummary", &format!("Summary retry: {error}"));
+                summaryToast.set_value(Some("chat.summary.retry".into()));
             }),
         )
         .await
-        .map_err(|error| error.to_string())
+        .map_err(MessageCoordinationDelegate::summaryErrorMessage)
         .and_then(|summary| summary.ok_or_else(|| "No valid conversation summary was generated".to_string()))
         {
             Ok(summaryMessage) => summaryMessage,
@@ -1760,7 +1756,7 @@ impl ChatServiceCore {
             None,
         ) {
             Ok(Some(_)) => {},
-            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "所选位置无法插入总结，请检查相邻位置是否已有总结".to_string()),
+            Ok(None) => return self.summaryInsertionFailed(Some(currentChatId), "chat.summary.position".to_string()),
             Err(error) => return self.summaryInsertionFailed(Some(currentChatId), error),
         }
         if let Some(delegate) = self.messageCoordinationDelegate.as_mut() {
@@ -1791,8 +1787,14 @@ impl ChatServiceCore {
             self.messageProcessingDelegate
                 .setInputProcessingStateForChat(chatId, InputProcessingState::Idle);
         }
-        self.messageProcessingDelegate
-            .showToast(format!("插入总结失败：{reason}"));
+        AppLogger::e("ChatSummary", &format!("Summary insertion failed: {reason}"));
+        self.messageProcessingDelegate.showToast(
+            if reason.starts_with("chat.summary.") || reason.starts_with("chat.context.limit:") {
+                reason
+            } else {
+                "chat.summary.failed".into()
+            },
+        );
         false
     }
 
@@ -1828,10 +1830,10 @@ impl ChatServiceCore {
                         targetChatId,
                     )
                     .await,
-                _ => false,
+                _ => Err("chat.summary.unavailable".to_string()),
             };
             executionLease.release().map_err(|error| error.to_string())?;
-            Ok(compacted)
+            compacted
         }
     }
 
@@ -3295,6 +3297,16 @@ impl ChatServiceCore {
             .triggerToggleForFlutter(toggleId, chatId, Some("main".into()))
     }
 
+    /// Invalidates the selected chat's summary after each live or persisted window change.
+    #[allow(non_snake_case)]
+    #[operit_route_macros::operit_core_route(binding = chatId)]
+    pub async fn chatContextRevisionFlow(&self, chatId: String) -> StateFlow<i64> {
+        match self.getTokenStatisticsDelegate() {
+            Some(stats) => stats.windowFlow(chatId).asStateFlow().map(|state| state.0),
+            None => mutableStateFlow(0).asStateFlow(),
+        }
+    }
+
     /// Captures shared accounting handles and releases the receiver before cold prompt estimation.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatInputMenuSummary(
@@ -3323,21 +3335,9 @@ impl ChatServiceCore {
                     .map_err(|e| e.to_string())?,
                 None => None,
             };
-            // A non-zero live estimate tracks every request/tool round and is reseeded on each
-            // persisted write, so it is never older than the row; zero means a cold cache.
-            let mut liveWindowSize = if chatId.is_some() {
-                statistics.as_ref()
-                    .map(|delegate| delegate.getLastCurrentWindowSize(chatId.clone()))
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            let liveBreakdown = if chatId.is_some() {
-                statistics.as_ref()
-                    .and_then(|delegate| delegate.getLastContextBreakdown(chatId.clone()))
-            } else {
-                None
-            };
+            let flow = chatId.as_ref().and_then(|id| statistics.as_ref().map(|stats| stats.windowFlow(id.clone())));
+            let initial = flow.as_ref().map(|flow| flow.value()).unwrap_or_default();
+            let (mut liveWindowSize, liveBreakdown) = initial.1.unwrap_or_default();
             let persistedWindowSize = chat.as_ref().map(|c| c.currentWindowSize).unwrap_or(0);
             let breakdown = if liveBreakdown.is_some() {
                 liveBreakdown
@@ -3362,12 +3362,9 @@ impl ChatServiceCore {
                         {
                             Ok((windowSize, computedBreakdown)) => {
                                 liveWindowSize = windowSize;
-                                if let Some(delegate) = statistics.as_ref() {
-                                    delegate.cacheContextBreakdown(
-                                        Some(id.clone()),
-                                        windowSize,
-                                        computedBreakdown,
-                                    );
+                                if let Some(flow) = &flow {
+                                    // A cold read must never overwrite a newer tool round or invalidation.
+                                    flow.compare_and_set(initial, (initial.0, Some((windowSize, computedBreakdown))));
                                 }
                                 computedBreakdown
                             }
@@ -3389,6 +3386,8 @@ impl ChatServiceCore {
             } else {
                 None
             };
+            let (liveWindowSize, breakdown) = flow.as_ref().and_then(|flow| flow.value().1)
+                .unwrap_or((liveWindowSize, breakdown));
             let summaryThresholdRatio = if config.summary.enableSummary {
                 let ratio = config.summary.tokenThresholdRatio();
                 (ratio.is_finite() && ratio > 0.0).then_some(ratio)
@@ -3438,7 +3437,22 @@ impl ChatServiceCore {
     /// Returns messages from this local Core for one explicit chat.
     #[allow(non_snake_case)]
     pub fn localChatMessagesFlow(&self, chatId: String) -> StateFlow<Vec<ChatMessage>> {
-        self.chatHistoryDelegate.chatMessageFlowForChat(chatId)
+        let flow = self.chatHistoryDelegate.chatMessageFlowForChat(chatId.clone());
+        // A background turn may have published its placeholder before anyone opened the window.
+        // Register the window first so subsequent checkpoints and the terminal commit reach it.
+        if let Some((timestamp, variant, stream)) =
+            self.messageProcessingDelegate.activeDisplayStream(chatId.clone())
+        {
+            self.chatHistoryDelegate.updateOpenedChatMessage(&chatId, timestamp, |message| {
+                if message.completedAt == 0
+                    && message.selectedVariantIndex == variant
+                    && message.contentStream.is_none()
+                {
+                    message.contentStream = Some(stream.clone());
+                }
+            });
+        }
+        flow
     }
 
     /// Returns runtime state from the Core selected by Binding for one explicit chat.
@@ -3993,6 +4007,27 @@ mod chat_deletion_tests {
         }
     }
 
+    /// Opens a background reply while it is waiting for a tool and no new checkpoint is arriving.
+    fn assert_late_observer_sees_live_reply(core: &mut ChatServiceCore, mut reply: ChatMessage) {
+        let id = "live-chat";
+        let source = reply.contentStream.as_ref().unwrap().localSource().unwrap();
+        reply.parts = ChatMessage::new_with_markdown_timestamp("ai".into(), "thinking".into(), 456).parts;
+        core.chatHistoryDelegate.addMessageToChat(reply.clone(), Some(id.into()));
+        let flow = core.localChatMessagesFlow(id.into());
+        let observed = flow.value().pop().unwrap();
+        assert_eq!(observed.displayText(), "thinking");
+        let attached = observed.contentStream.expect("late observer must receive the active stream");
+        assert!(Arc::ptr_eq(&attached.localSource().unwrap(), &source));
+        reply.contentStream = None;
+        reply.selectedVariantIndex = 1;
+        core.chatHistoryDelegate.publishChatMessage(id, reply.clone());
+        assert!(core.localChatMessagesFlow(id.into()).value().last().unwrap().contentStream.is_none());
+        reply.selectedVariantIndex = 0;
+        reply.completedAt = 789;
+        core.chatHistoryDelegate.publishChatMessage(id, reply);
+        assert!(core.localChatMessagesFlow(id.into()).value().last().unwrap().contentStream.is_none());
+    }
+
     /// Exercises deletion cleanup and route handoff against the same process-wide native history manager.
     #[tokio::test]
     async fn chat_deletion_and_route_handoff_preserve_execution_ownership() {
@@ -4021,11 +4056,20 @@ mod chat_deletion_tests {
         ]);
         let mut streams = Vec::new();
         let observer = core.messageProcessingDelegate.clone_for_core();
+        let mut reply = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 456);
         for id in ["deleted-chat", "live-chat"] {
             let stream = SharedAiResponseStream::new();
             let mut runtime = ChatRuntime::new();
             runtime.activeTurnId = 7;
             runtime.responseStream = Some(stream.clone());
+            if id == "live-chat" {
+                let key = format!("chat-message-stream:{id}:456");
+                let source = crate::services::core::MessageProcessingDelegate::coreResponseStreamSource(
+                    stream.clone(), key.clone(), None,
+                );
+                reply.contentStream = Some(CoreStream::fromSourceWithId(key, source));
+                runtime.activeStreamingAiMessage = Some(reply.clone());
+            }
             core.messageProcessingDelegate.chatRuntimes.lock().unwrap().insert(id.into(), runtime);
             core.messageProcessingDelegate.setChatExecutionStateForTest(id.into(), ChatExecutionState {
                 taskTitle: None,
@@ -4042,6 +4086,7 @@ mod chat_deletion_tests {
             streams.push(stream);
         }
         assert_eq!(core.activeStreamingChatIds().len(), 2);
+        assert_late_observer_sees_live_reply(&mut core, reply);
         assert!(observer.isChatLoading("deleted-chat".into()));
         assert!(observer.isChatProcessing("deleted-chat"));
         assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("deleted-chat").unwrap());

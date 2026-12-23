@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:floating_windows/floating_windows.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,12 +11,42 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test(
+    'early readiness probes preserve the retryable NO_HANDLER code',
+    () async {
+      const child = WindowMethodChannel('registering-child');
+      await child.setMethodCallHandler(null);
+      const codec = StandardMethodCodec();
+      final response = Completer<ByteData?>();
+      await messenger.handlePlatformMessage(
+        'mixin.one/desktop_multi_window/channels',
+        codec.encodeMethodCall(
+          const MethodCall('methodCall', {
+            'channel': 'registering-child',
+            'method': 'ready',
+          }),
+        ),
+        response.complete,
+      );
+      final envelope = await response.future;
+      expect(
+        () => codec.decodeEnvelope(envelope!),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'NO_HANDLER'),
+        ),
+      );
+    },
+  );
+
   final live = <String>{};
   final calls = <MethodCall>[];
   var sequence = 0;
   var granted = true;
   var supported = true;
   var failUpdate = false;
+  Completer<void>? listStarted;
+  Completer<void>? listGate;
   Completer<void>? createGate;
   Completer<void>? createStarted;
 
@@ -45,6 +76,8 @@ void main() {
     granted = true;
     supported = true;
     failUpdate = false;
+    listStarted = null;
+    listGate = null;
     createGate = null;
     createStarted = null;
     messenger.setMockMethodCallHandler(FloatingWindows.channel, (call) async {
@@ -66,6 +99,8 @@ void main() {
           live.add(id);
           return id;
         case 'list':
+          listStarted?.complete();
+          await listGate?.future;
           return live.toList();
         case 'invoke':
           final args = call.arguments as Map;
@@ -91,6 +126,73 @@ void main() {
     messenger.setMockMethodCallHandler(FloatingWindows.channel, null);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  test(
+    'pending catalog audit lets commands pass and ignores reopened IDs',
+    () async {
+      await set('alpha', content('old'));
+      await set('beta', content('disabled'));
+      final catalog = Completer<Set<String>>();
+      final audit = RuntimeFloatingWindowController.auditOwners(catalog.future);
+      try {
+        expect(
+          await set('alpha', null).timeout(const Duration(seconds: 1)),
+          'closed',
+        );
+        expect(await set('alpha', content('new')), 'shown');
+      } finally {
+        catalog.complete(<String>{});
+        await audit;
+      }
+      expect(live, {'host-3'});
+    },
+  );
+
+  test(
+    'a blocked list cannot prevent the same owner closing a window',
+    () async {
+      await set('alpha', content('first'));
+      listGate = Completer<void>();
+      listStarted = Completer<void>();
+      final reading = RuntimeFloatingWindowController.command({
+        'packageName': 'alpha',
+        'operation': 'list',
+      });
+      await listStarted!.future;
+      try {
+        expect(
+          await set('alpha', null).timeout(const Duration(seconds: 1)),
+          'closed',
+        );
+        expect(live, isEmpty);
+      } finally {
+        listGate!.complete();
+      }
+      expect(await reading, isEmpty);
+    },
+  );
+
+  test(
+    'one owner can close while another is blocked in native creation',
+    () async {
+      await set('alpha', content('first'));
+      createGate = Completer<void>();
+      createStarted = Completer<void>();
+      final opening = set('beta', content('other owner'));
+      await createStarted!.future;
+      try {
+        expect(
+          await set('alpha', null).timeout(const Duration(seconds: 1)),
+          'closed',
+        );
+        expect(live, isEmpty);
+      } finally {
+        createGate!.complete();
+        await opening;
+      }
+      expect(live, {'host-2'});
+    },
+  );
 
   test(
     'set creates once, preserves the UI session, restores visibility and closes idempotently',
@@ -128,6 +230,28 @@ void main() {
       expect(live, {'host-2'});
     },
   );
+
+  testWidgets('a late native create cannot resurrect a timed-out window', (
+    tester,
+  ) async {
+    createGate = Completer<void>();
+    createStarted = Completer<void>();
+    final opening = expectLater(
+      set('alpha', content('late')),
+      throwsA(isA<TimeoutException>()),
+    );
+    await tester.pump();
+    expect(createStarted!.isCompleted, isTrue);
+    final closing = set('alpha', null);
+    await tester.pump(const Duration(seconds: 41));
+    await opening;
+    expect(await closing, 'closed');
+    createGate!.complete();
+    await tester.pump();
+    expect(sequence, 1);
+    expect(live, isEmpty);
+    debugDefaultTargetPlatformOverride = null;
+  });
 
   test(
     'a close arriving during creation waits for that engine and removes it',

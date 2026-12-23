@@ -7,8 +7,9 @@ use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::{ModelCapabilities, ProviderProfile, ResolvedModelConfig};
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::decodeToolPkgHookResult;
 use operit_providers::runtime_support::{
-    ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
-    ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
+    CharacterSystemPromptPolicy, ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest,
+    ChatConfigurationResult, ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess,
+    ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
     ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration, ProviderToolPkgAuthContext,
 };
@@ -301,6 +302,7 @@ impl ChatConfigurationApi {
                 allowedSkills: vec![],
                 allowedMcpServers: vec![],
             },
+            systemPromptPolicy: CharacterSystemPromptPolicy::default(),
             resources: vec![],
         })
     }
@@ -620,6 +622,22 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                 .first()
                 .map_err(|e| e.to_string())?,
         )
+    }
+
+    /// Reads the built-in system-prompt section switches for this runtime.
+    fn systemPromptSectionSettings(
+        &self,
+    ) -> Result<operit_providers::chat::config::SystemPromptConfig::SystemPromptSectionSettings, String> {
+        ApiPreferences::withStorage(self.storage_host.clone())
+            .getSystemPromptSectionSettings()
+            .map_err(|error| error.to_string())
+    }
+
+    /// Reads per-tool prompt visibility for this runtime.
+    fn toolPromptVisibility(&self) -> Result<std::collections::HashMap<String, bool>, String> {
+        ApiPreferences::withStorage(self.storage_host.clone())
+            .getToolPromptVisibilityMap()
+            .map_err(|error| error.to_string())
     }
 
     /// Returns the deliberate application-default speech configuration.

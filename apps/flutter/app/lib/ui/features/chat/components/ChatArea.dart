@@ -379,14 +379,9 @@ class _ChatAreaState extends State<ChatArea>
             ),
           ),
         ),
-        AnimatedBuilder(
-          animation: Listenable.merge(<Listenable>[
-            _messageAnchorsNotifier,
-            _viewportHeightNotifier,
-            widget.scrollController,
-          ]),
-          builder: (context, _) {
-            final messageAnchors = _messageAnchorsNotifier.value;
+        ValueListenableBuilder<double>(
+          valueListenable: _viewportHeightNotifier,
+          builder: (context, viewportHeight, _) {
             return ValueListenableBuilder<bool>(
               valueListenable: widget.autoScrollToBottomListenable,
               builder: (context, autoScrollToBottom, _) {
@@ -401,8 +396,8 @@ class _ChatAreaState extends State<ChatArea>
                         messages: widget.messages,
                         currentChatId: widget.currentChatId,
                         scrollController: widget.scrollController,
-                        messageAnchors: messageAnchors,
-                        viewportHeight: _viewportHeight,
+                        messageAnchors: _messageAnchorsNotifier,
+                        viewportHeight: viewportHeight,
                         autoScrollToBottom: autoScrollToBottom,
                         hasNewerDisplayHistory: widget.hasNewerDisplayHistory,
                         messageNavigation: widget.messageNavigation,
@@ -1652,36 +1647,21 @@ class _SelectableMessageFrame extends StatelessWidget {
       return child;
     }
     final colorScheme = Theme.of(context).colorScheme;
-    return Stack(
-      children: <Widget>[
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          decoration: BoxDecoration(
-            color: selected
-                ? colorScheme.primary.withValues(alpha: 0.08)
-                : Colors.transparent,
-            border: Border.all(
-              color: selected
-                  ? colorScheme.primary
-                  : colorScheme.outlineVariant.withValues(alpha: 0.45),
-              width: selected ? 1.5 : 1,
-            ),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: child,
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      decoration: BoxDecoration(
+        color: selected
+            ? colorScheme.primary.withValues(alpha: 0.08)
+            : Colors.transparent,
+        border: Border.all(
+          color: selected
+              ? colorScheme.primary
+              : colorScheme.outlineVariant.withValues(alpha: 0.45),
+          width: selected ? 1.5 : 1,
         ),
-        Positioned(
-          left: 6,
-          top: 6,
-          child: Icon(
-            selected ? Icons.check_circle : Icons.radio_button_unchecked,
-            size: 18,
-            color: selected
-                ? colorScheme.primary
-                : colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-          ),
-        ),
-      ],
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: child,
     );
   }
 }

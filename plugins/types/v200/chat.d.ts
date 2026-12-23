@@ -1,12 +1,28 @@
 // Generated from operit-plugin-sdk Rust declarations.
 
 import type { JsonObject } from "./core";
-import type { AgentStatusResultData, ChatCallResultData, ChatCancelResultData, ChatCancelScheduledMessageResultData, ChatCreationResultData, ChatDeleteExtensionResultData, ChatDeleteResultData, ChatFindResultData, ChatListResultData, ChatMessagesResultData, ChatPreparedDeliveryResultData, ChatReadExtensionResultData, ChatScheduleMessageResultData, ChatScheduledMessagesResultData, ChatSendMessageResultData, ChatServiceStartResultData, ChatSwitchResultData, ChatTitleUpdateResultData, ChatWriteExtensionResultData, MessageSendResultData } from "./results";
+import type { AgentStatusResultData, ChatCallResultData, ChatCancelResultData, ChatCancelScheduledMessageResultData, ChatCommittedMessage, ChatCreationResultData, ChatDeleteExtensionResultData, ChatDeleteResultData, ChatFindResultData, ChatListResultData, ChatMessagesResultData, ChatPreparedDeliveryResultData, ChatReadExtensionResultData, ChatScheduleMessageResultData, ChatScheduledMessagesResultData, ChatSendMessageResultData, ChatServiceStartResultData, ChatSwitchResultData, ChatTitleUpdateResultData, ChatWriteExtensionResultData, MessageSendResultData } from "./results";
 
 /**
  * Starts the chat service and manages generic conversations and execution participants.
  */
 export namespace Chat {
+  /**
+   * Restricts an extension subscription to the native children of one chat.
+   */
+  export interface ExtensionQuery {
+    parentChatId?: string;
+  }
+
+  /**
+   * Projects only the authenticated package's extension and native chat identities.
+   */
+  export interface ExtensionEntry {
+    chatId: string;
+    parentChatId: string | null;
+    value: JsonObject;
+  }
+
   /**
    * Identifies an existing conversation or an exact persisted message revision.
    */
@@ -198,9 +214,10 @@ export namespace Chat {
   }
 
   /**
-   * Selects user-only persistence or execution; hideUserMessage shows an automatic-trigger marker while preserving context.
+   * Selects user-only persistence or execution. hideUserMessage marks automatic triggers.
+   * workParentChatId presents work in the direct parent while keeping execution in the child.
    */
-  export type InitialTurn = { kind: "record_only"; } | { kind: "execute"; participantId?: string; hideUserMessage?: boolean; };
+  export type InitialTurn = { kind: "record_only"; } | { kind: "execute"; participantId?: string; hideUserMessage?: boolean; workParentChatId?: string; };
 
   /**
    * Controls summary scheduling for an explicitly continued user turn.
@@ -329,6 +346,10 @@ export namespace Chat {
    */
   function findChat(params: HostFindChatParams): Promise<ChatFindResultData>;
   /**
+   * Reads the semantic parts of one exact persisted message revision.
+   */
+  function getMessageRevision(chatId: string, params: ChatCommittedMessage): Promise<ChatMessagesResultData>;
+  /**
    * Get messages from a specific chat
    * @param chatId - The ID of the chat to read
    * @param options - Optional order/limit
@@ -407,6 +428,10 @@ export namespace Chat {
    * Update chat title
    */
   function updateTitle(chatId: string, title: string): Promise<ChatTitleUpdateResultData>;
+  /**
+   * Observes this package's chat metadata without loading message history.
+   */
+  function watchExtensions(request: ExtensionQuery): AsyncIterable<ExtensionEntry[]>;
   /**
    * Replaces only the authenticated executing package's object extension on an existing target.
    */

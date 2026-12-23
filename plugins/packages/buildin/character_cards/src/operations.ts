@@ -1,4 +1,4 @@
-import { readCharacter, createCharacterDraft, createGroupDraft, createTagDraft } from "./drafts";
+import { readCharacter, createCharacterDraft, createGroupDraft, createTagDraft, completeSystemPromptPolicy } from "./drafts";
 import { characterModelBindingMode, sameCharacterModelBinding } from "./model-binding";
 import type { DomainInput, DomainOperation, DomainOutput } from "./api";
 import { parseDomainPayload } from "./domain";
@@ -241,6 +241,10 @@ function normalizedCharacter(card: Card): Card {
       allowedMcpServers: normalizeNames(
         card.toolAccessConfig.allowedMcpServers,
       ),
+    },
+    systemPromptPolicy: {
+      ...completeSystemPromptPolicy(card.systemPromptPolicy),
+      hiddenTools: normalizeNames(completeSystemPromptPolicy(card.systemPromptPolicy).hiddenTools),
     },
   };
 }

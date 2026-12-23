@@ -29,7 +29,7 @@ configurations.configureEach {
         if (requested.group == "io.flutter" &&
             (requested.name.startsWith("flutter_embedding_") ||
                 requested.name.startsWith("arm64_v8a_"))) {
-            useVersion("1.0.0-42d3d75a-operit.19-005d1e402")
+            useVersion("1.0.0-42d3d75a-operit.25.1-ef35f4ca8")
         }
     }
 }
@@ -492,6 +492,9 @@ androidComponents {
                 environment("LIBCLANG_PATH", operitLibclangDir.absolutePath)
                 environment("BINDGEN_EXTRA_CLANG_ARGS_$ccEnvTarget", bindgenClangArgs)
                 environment("RUSTFLAGS", "-Awarnings")
+                // libsqlite3-sys forces memory-only temp databases on Android. VACUUM needs
+                // a file-backed copy of the live database, even when reclaiming a few pages.
+                environment("LIBSQLITE3_FLAGS", "-USQLITE_TEMP_STORE -DSQLITE_TEMP_STORE=1")
                 // Applies the verified V8 library and bindings prepared by
                 // prepareOperitAndroidV8; upstream publishes no Android artifacts.
                 doFirst {

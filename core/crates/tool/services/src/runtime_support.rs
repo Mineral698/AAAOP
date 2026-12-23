@@ -151,6 +151,8 @@ pub struct RuntimeChatSendRequest {
 #[derive(Clone, Debug)]
 #[allow(non_snake_case)]
 pub struct RuntimeChatCallRequest {
+    /// Publishes coalesced visible text only for streaming functional calls.
+    pub snapshots: Option<tokio::sync::watch::Sender<Result<String, String>>>,
     pub functionType: operit_model::FunctionType::FunctionType,
     pub turns: Vec<operit_model::PromptTurn::PromptTurn>,
     pub recordTokenUsage: bool,
@@ -355,6 +357,11 @@ pub trait CoreNodeToolRuntime: Send + Sync {
 
 /// Provides runtime-owned services that the tools crate must not own.
 pub trait ToolRuntimeSupport: Send + Sync {
+    /// Returns the owner-backed resolver only on runtimes supporting interactive MCP calls.
+    fn mcpInputHandler(&self) -> Option<&dyn crate::tools::mcp_runtime::plugins::MCPBridge::McpInputHandler> {
+        None
+    }
+
     /// Installs the command layer's network handler during Core composition.
     fn bindCoreLinkCommandHandler(&self, _handler: CoreLinkCommandHandler) -> Result<(), String> {
         Err("Core network commands are unavailable in this runtime".into())

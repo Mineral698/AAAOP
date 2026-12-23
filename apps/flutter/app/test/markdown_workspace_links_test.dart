@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
@@ -15,6 +16,7 @@ import 'package:operit2/ui/common/markdown/MarkdownLink.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceSession.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceTabModels.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceFileAccess.dart';
 import 'package:operit2/ui/features/chat/components/workspace/file_preview/WorkspaceOpenOnlyPreview.dart';
 
 void main() {
@@ -51,6 +53,89 @@ void main() {
     ]) {
       expect(markdownFileLinkPath(source), isNull, reason: source);
     }
+  });
+
+  testWidgets('file menu takes precedence only on file links', (tester) async {
+    final gestures = MarkdownLinkGestureOwner();
+    addTearDown(gestures.dispose);
+    final bridge = _FileMenuBridge();
+    var messageMenus = 0;
+    var previews = 0;
+
+    /// Rebuilds the same span to exercise recognizer reuse.
+    Future<void> rightClick(String url) async {
+      gestures.beginFrame();
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          locale: const Locale('en'),
+          home: Scaffold(
+            body: GestureDetector(
+              onSecondaryTap: () => messageMenus++,
+              child: MarkdownFileScope(
+                basePath: '/outputs',
+                nodeId: 'origin',
+                clients: GeneratedCoreProxyClients(bridge),
+                child: Builder(
+                  builder: (context) => Text.rich(
+                    buildMarkdownInlineSpannableFromMarkdownNodes(
+                      context: context,
+                      gestures: gestures,
+                      textColor: Colors.black,
+                      onLinkClick: (_) => previews++,
+                      children: [
+                        MarkdownNodeStable(
+                          type: MarkdownNodeType.link,
+                          content: '',
+                          isStreaming: false,
+                          linkUrl: url,
+                          children: const [
+                            MarkdownNodeStable(
+                              type: MarkdownNodeType.bold,
+                              content: 'ZIP',
+                              isStreaming: false,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      gestures.endFrame();
+      await tester.tap(
+        find.text('ZIP', findRichText: true),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await rightClick('my%20file.zip');
+    await tester.tap(find.text('Show in file manager'));
+    await tester.pumpAndSettle();
+    expect(bridge.command, [
+      'workspace',
+      'open-path',
+      '/outputs/my file.zip',
+      'reveal',
+    ]);
+    await rightClick('my%20file.zip');
+    await tester.tap(find.text('Open with default app'));
+    await tester.pumpAndSettle();
+    expect(bridge.opened, containsPair('path', 'my file.zip'));
+    expect(bridge.opened, containsPair('directory', '/outputs'));
+    expect(bridge.opened, containsPair('sourceNode', 'origin'));
+    expect(messageMenus, 0);
+    expect(previews, 0);
+    await rightClick('https://example.org/file.zip');
+    expect(messageMenus, 1);
+    expect(find.text('Show in file manager'), findsNothing);
   });
 
   for (final (source, expected, kind) in [
@@ -119,6 +204,7 @@ void main() {
               onOpenFile: (path) async {
                 opened.add(path);
                 await session.openFile(
+                  inspect: () async => WorkspaceFileAccess(32),
                   path: path,
                   relativePath: path,
                   readText: (path) async {
@@ -255,6 +341,7 @@ void main() {
       final session = WorkspaceSession();
       addTearDown(session.dispose);
       await session.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/mnt/project/file.txt',
         relativePath: 'project/file.txt',
         readText: (_) async => 'draft',
@@ -264,6 +351,8 @@ void main() {
       session.secondaryTabs.add(tab);
       session.secondarySelectedIndex = -1;
       await session.openFile(
+        inspect: () async =>
+            throw StateError('must reuse the open tab offline'),
         path: tab.absolutePath!,
         relativePath: tab.absolutePath!,
         readText: (_) async => throw StateError('must reuse the draft'),
@@ -281,6 +370,7 @@ void main() {
     final opens = List.generate(
       2,
       (_) => session.openFile(
+        inspect: () async => WorkspaceFileAccess(32),
         path: '/mnt/project/file.txt',
         relativePath: 'project/file.txt',
         readText: (_) => contents.future,
@@ -307,4 +397,37 @@ class _AddressBridge extends OperitRuntimeBridge {
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw StateError('Unexpected Core call: ${invocation.memberName}');
+}
+
+/// Records external destinations without launching desktop applications.
+class _FileMenuBridge extends _AddressBridge {
+  _FileMenuBridge() : super('/outputs/my file.zip');
+  Object? opened;
+  Object? command;
+
+  /// Handles local file routing and captures the default application request.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    switch (request.methodName) {
+      case 'openFile':
+        opened = request.args;
+        return encodeCoreLink({'Ok': null});
+      case 'downloadWorkspaceFile':
+        expect((request.args as Map)['path'], address);
+        return encodeCoreLink({'Ok': address});
+      default:
+        return super.callBytes(request);
+    }
+  }
+
+  /// Captures the argument vector sent to the host.
+  @override
+  Future<Object?> callApplication(
+    String methodName, {
+    Map<String, Object?> args = const {},
+  }) async {
+    expect(methodName, 'runCoreCommand');
+    command = args['args'];
+    return {'stderr': ''};
+  }
 }

@@ -6,6 +6,21 @@ use super::{JsAsyncIterable, JsDate, JsFuture, JsNullable, JsOptional};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Restricts an extension subscription to the native children of one chat.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatExtensionQuery {
+    pub parentChatId: Option<String>,
+}
+
+/// Projects only the authenticated package's extension and native chat identities.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChatExtensionEntry {
+    pub chatId: String,
+    pub parentChatId: JsNullable<String>,
+    pub value: JsonObject,
+}
+
 /// Identifies an existing conversation or an exact persisted message revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -200,7 +215,8 @@ pub struct ChatTurnInput {
     pub replyToMessageTimestamp: JsNullable<i64>,
 }
 
-/// Selects user-only persistence or execution; hideUserMessage shows an automatic-trigger marker while preserving context.
+/// Selects user-only persistence or execution. hideUserMessage marks automatic triggers.
+/// workParentChatId presents work in the direct parent while keeping execution in the child.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -208,7 +224,7 @@ pub enum ChatInitialTurn {
     #[serde(rename = "record_only")]
     RecordOnly,
     #[serde(rename = "execute")]
-    Execute { participantId: Option<String>, hideUserMessage: Option<bool> },
+    Execute { participantId: Option<String>, hideUserMessage: Option<bool>, workParentChatId: Option<String> },
 }
 
 /// Controls summary scheduling for an explicitly continued user turn.
@@ -297,6 +313,25 @@ pub struct ChatMessagePart {
     pub providerData: MessageProviderData,
     #[serde(default)]
     pub incomplete: bool,
+}
+
+impl From<&operit_model::MessagePart::MessagePart> for ChatMessagePart {
+    /// Projects the same semantic fields for live sends and committed revisions.
+    fn from(part: &operit_model::MessagePart::MessagePart) -> Self {
+        Self {
+            partId: part.partId.clone(), sequence: part.sequence,
+            kind: match &part.kind {
+                operit_model::MessagePart::MessagePartKind::Markdown => ChatMessagePartKind::Markdown,
+                operit_model::MessagePart::MessagePartKind::Thinking => ChatMessagePartKind::Thinking,
+                operit_model::MessagePart::MessagePartKind::ToolCall => ChatMessagePartKind::ToolCall,
+                operit_model::MessagePart::MessagePartKind::ToolResult => ChatMessagePartKind::ToolResult,
+                operit_model::MessagePart::MessagePartKind::Status => ChatMessagePartKind::Status,
+            },
+            content: part.content.clone(), toolCallId: JsNullable::from_option(part.toolCallId.clone()), toolName: JsNullable::from_option(part.toolName.clone()), attributes: part.attributes.clone(),
+            arguments: part.arguments.clone(),
+            providerData: part.providerData.clone(), incomplete: part.incomplete,
+        }
+    }
 }
 
 /// Identifies semantic content without requiring plugins to parse provider markup.
@@ -485,6 +520,10 @@ pub trait ChatHost: Send + Sync {
     fn sendMessage(&self, request: ChatSendRequest) -> JsFuture<ChatSendMessageResultData>;
     /// Streams authoritative parsed part snapshots and the real terminal receipt through one async iterator.
     fn sendMessageStreaming(&self, request: ChatSendRequest) -> JsAsyncIterable<ChatSendEvent>;
+    /// Observes this package's chat metadata without loading message history.
+    fn watchExtensions(&self, request: ChatExtensionQuery) -> JsAsyncIterable<Vec<ChatExtensionEntry>>;
+    /// Reads the semantic parts of one exact persisted message revision.
+    fn getMessageRevision(&self, chatId: String, params: ChatCommittedMessage) -> JsFuture<ChatMessagesResultData>;
     /// Cancels only the calling plugin's execution captured in the specified conversation.
     fn cancel(&self, chatId: String) -> JsFuture<ChatCancelResultData>;
     ///
@@ -509,6 +548,10 @@ pub trait ChatHost: Send + Sync {
     /// Calls a configured functional model without adding a turn to chat history.
     /// @since ToolPkg API 2.0.0
     fn call(&self, options: ChatCallOptions) -> JsFuture<ChatCallResultData>;
+    /// Streams the latest complete visible text so far, excluding reasoning and tools.
+    /// Snapshots replace earlier text. Closing the iterator cancels this functional request.
+    /// @since ToolPkg API 2.0.1
+    fn callStreaming(&self, options: ChatCallOptions) -> JsAsyncIterable<String>;
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Selects the application surface that owns a chat turn.
@@ -606,11 +649,13 @@ mod chat_extension_contract_tests {
     /// Accepts hidden automatic execution while keeping ordinary submissions visible by default.
     #[test]
     fn execution_accepts_optional_hidden_user_message() {
-        for turn in [json!({"kind":"execute"}), json!({"kind":"execute","hideUserMessage":false}), json!({"kind":"execute","hideUserMessage":true})] {
+        for turn in [json!({"kind":"execute"}), json!({"kind":"execute","hideUserMessage":false}), json!({"kind":"execute","hideUserMessage":true,"workParentChatId":"parent"})] {
             let request: ChatSendRequest = serde_json::from_value(json!({"kind":"submit","chatId":"chat","runtime":"main",
                 "input":{"text":"Continue","attachments":[],"replyToMessageTimestamp":null},"turn":turn,"notifyReply":false})).unwrap();
             request.validate().unwrap();
-            assert_eq!(serde_json::to_value(request).unwrap()["turn"]["hideUserMessage"], turn["hideUserMessage"]);
+            let serialized = serde_json::to_value(request).unwrap();
+            assert_eq!(serialized["turn"]["hideUserMessage"], turn["hideUserMessage"]);
+            assert_eq!(serialized["turn"]["workParentChatId"], turn["workParentChatId"]);
         }
     }
 

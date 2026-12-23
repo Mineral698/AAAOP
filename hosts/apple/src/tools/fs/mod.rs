@@ -189,14 +189,14 @@ impl FileSystemHost for AppleFileSystemHost {
     fn fileExists(&self, path: &str) -> HostResult<FileExistence> {
         self.validatePath(path, "path")?;
         let target = Path::new(path);
-        if !target.exists() {
-            return Ok(FileExistence {
-                exists: false,
-                isDirectory: false,
-                size: 0,
-            });
-        }
-        let metadata = fs::metadata(target)?;
+        // Keep provider and sandbox errors distinct from a missing file.
+        let metadata = match fs::metadata(target) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(FileExistence { exists: false, isDirectory: false, size: 0 });
+            }
+            Err(error) => return Err(HostError::from(error)),
+        };
         Ok(FileExistence {
             exists: true,
             isDirectory: metadata.is_dir(),
@@ -606,8 +606,8 @@ fn appleOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
     if cfg!(target_os = "macos") {
         for (id, title, description, capability_ids) in [
             ("macos.screenRecording", "屏幕录制", "可选。允许查看和共享这台 Mac 的屏幕。授权后如系统提示，请退出并重新打开 Operit。", vec!["screen.capture".to_string()]),
-            ("macos.accessibility", "辅助功能 / 远程控制", "可选。允许远端控制这台 Mac 的鼠标和键盘，并读取窗口信息。需要非沙盒桌面版。", vec![]),
-            ("macos.automation", "应用界面自动化", "可选。允许 AI 通过 System Events 读取和操作应用界面。屏幕远控无需此项。需要非沙盒桌面版。", vec![]),
+            ("macos.accessibility", "辅助功能 / 远程控制", "可选。允许 AI 和远端读取窗口信息、操作界面和控制键鼠。需要非沙盒桌面版。", vec![]),
+            ("macos.automation", "应用界面自动化", "可选。允许应用管理工具通过 System Events 查询运行中的应用。界面自动化和屏幕远控无需此项。需要非沙盒桌面版。", vec![]),
         ] {
             requirements.push(HostOnboardingRequirement {
                 id: id.to_string(), title: title.to_string(), description: description.to_string(),

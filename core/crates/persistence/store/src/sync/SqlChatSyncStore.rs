@@ -19,6 +19,7 @@ use thiserror::Error;
 use crate::dao::ChatDao::ChatDao;
 use crate::db::AppDatabase::{AppDatabase, AppDatabaseError};
 use operit_model::ChatEntity::ChatEntity;
+use operit_model::ChatMessage::ENVIRONMENT_EXTENSION;
 use operit_model::ChatMessagePresentation::{ChatMessagePresentation, PRESENTATION_EXTENSION};
 use operit_model::MessageEntity::MessageEntity;
 use operit_model::MessagePart::MessagePartKind;
@@ -105,8 +106,7 @@ impl SqlChatSyncStore {
         paths: RuntimeStorePaths,
         database: &AppDatabase,
     ) -> Result<Self, SqlChatSyncStoreError> {
-        scopes::prepare(database.store())?;
-        database.store().executeBatch(crate::Transaction::compaction::SCHEMA)?;
+        prepareChatSchema(database.store())?;
         database.store().transaction(|tx| {
             if tx.queryOne("SELECT 1 FROM _operit_compaction_progress WHERE version=1",vec![])?.is_none() {
                 for row in tx.queryRows("SELECT * FROM sync_sql_operations ORDER BY createdAt,originDeviceId,sequence",vec![])? {
@@ -117,17 +117,7 @@ impl SqlChatSyncStore {
                 }
                 tx.execute("INSERT INTO _operit_compaction_progress VALUES(1)",vec![])?;
             }
-            if tx.queryOne("SELECT 1 FROM _operit_compaction_progress WHERE version=2",vec![])?.is_none() {
-                // Replay only committed deletion metadata, never the historical message bodies.
-                for row in tx.queryRows("SELECT o.* FROM (SELECT DISTINCT opId FROM sync_sql_deletions) d
-                    JOIN sync_sql_operations o ON o.opId=d.opId WHERE o.semantics='transaction'", vec![])? {
-                    let operation = mapOperationMetadata(&row)?;
-                    let deletions = readDeletions(&mut |sql,params|tx.queryRows(sql,params), &operation.opId)?;
-                    compactDeletions(tx, &operation, &deletions)?;
-                }
-                tx.execute("INSERT INTO _operit_compaction_progress VALUES(2)",vec![])?;
-            }
-            Ok(())
+            compactHistoricalDeletions(tx)
         })?;
         let root = crate::RuntimeStorageHost::runtimeStoragePath(&paths.sync_dir());
         let files = RuntimeFileSyncStore::new(storageHost.clone(), root.clone());
@@ -308,7 +298,13 @@ impl SqlChatSyncStore {
             chat.pluginExtensions = decodePluginExtensions(&chatRow.get::<_, String>(0)?)?;
             let mut message = message.clone();
             let messageRow = transaction.queryOne("SELECT pluginExtensions, inputTokens, outputTokens FROM messages WHERE chatId = ?1 AND timestamp = ?2", sqliteParams![message.chatId, message.timestamp])?.ok_or_else(|| SqliteStoreError::Message("Assistant base record does not exist".to_string()))?;
+            // The placeholder predates prompt resolution. Merge only the finalized host
+            // baseline into the live map so concurrent plugin updates are preserved.
+            let environment = message.pluginExtensions.remove(ENVIRONMENT_EXTENSION);
             message.pluginExtensions = decodePluginExtensions(&messageRow.get::<_, String>(0)?)?;
+            if let Some(environment) = environment {
+                message.pluginExtensions.insert(ENVIRONMENT_EXTENSION.into(), environment);
+            }
             // Repeated presentation/final commits must account only for newly persisted usage.
             // Read both sides under this transaction so stale runtime snapshots cannot reset totals.
             chat.inputTokens = chatRow.get::<_, i64>(1)? + message.inputTokens - messageRow.get::<_, i64>(1)?;
@@ -495,9 +491,8 @@ impl SqlChatSyncStore {
             };
             if sequence > floor && !clock.containsSequence(&origin, sequence) { ids.insert(row.get(0)?); }
         }
-        if let Some((id,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&self.store)? {
-            if !clock.containsSequence(&origin,sequence)
-                && crate::Transaction::compaction::initialization_transfer_required(&self.store,clock)? { ids.insert(id); }
+        if let Some((id,_,_)) = crate::Transaction::compaction::initialization_for_peer(&self.store, clock, None)? {
+            ids.insert(id);
         }
         Ok(ids)
     }
@@ -599,33 +594,12 @@ impl SqlChatSyncStore {
                 }),
             }
         }).collect::<Vec<_>>();
-        if limit > 0 {
-            if let Some((_,origin,sequence)) = crate::Transaction::compaction::initialization_identity(&self.store)? {
-                // Every seal rotates the checkpoint identity; peers that already
-                // cover the sealed history rebuild it from ordinary records.
-                if !clock.containsSequence(&origin,sequence) {
-                    match crate::Transaction::compaction::initialization_transfer_reason(&self.store,clock)
-                        .map_err(SqlChatSyncStoreError::Store)?
-                    {
-                        Some(reason) => {
-                            if let Some(initialization) = self.dataset().initialization().map_err(SqlChatSyncStoreError::Message)? {
-                                let bytes = self.store.queryOne("SELECT length(CAST(original AS BLOB)) FROM _operit_transaction_initialization WHERE id=1", vec![])
-                                    .map_err(SqlChatSyncStoreError::Store)?.and_then(|row| row.get::<_,i64>(0).ok()).unwrap_or_default();
-                                operit_util::AppLogger::AppLogger::i("CoreSyncTrace", &format!(
-                                    "sync_checkpoint.export path={} origin={} sequence={sequence} bytes={bytes} reason={}",
-                                    operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH,
-                                    origin.trim_start_matches("~init:").get(..12).unwrap_or(origin.trim_start_matches("~init:")),
-                                    reason.as_str()));
-                                planned.insert(0,crate::SyncOperationStore::PlannedSyncOperation::ready(initialization));
-                                planned.truncate(limit);
-                            }
-                        },
-                        None => { operit_util::AppLogger::AppLogger::trace("CoreSyncTrace", &format!(
-                            "sync_checkpoint.covered path={} origin={}",
-                            operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH,
-                            origin.trim_start_matches("~init:"))); },
-                    }
-                }
+        if limit > 0 && crate::Transaction::compaction::initialization_for_peer(
+            &self.store, clock, Some(operit_util::RuntimeStorageLayout::SQLITE_DATABASE_PATH),
+        )?.is_some() {
+            if let Some(initialization) = self.dataset().initialization().map_err(SqlChatSyncStoreError::Message)? {
+                planned.insert(0,crate::SyncOperationStore::PlannedSyncOperation::ready(initialization));
+                planned.truncate(limit);
             }
         }
         Ok(planned)
@@ -1236,6 +1210,31 @@ fn insertDetails(transaction: &mut SqliteTransaction<'_>, operation: &SyncOperat
     }
     scopes::observe_payload(transaction, operation, &payload)?;
     compactRecord(transaction,operation,payload,streamed)
+}
+
+pub(crate) fn prepareChatSchema(store: &SqliteStore) -> Result<(), SqliteStoreError> {
+    scopes::prepare(store)?;
+    store.executeBatch(crate::Transaction::compaction::SCHEMA)
+}
+
+/// Replay deletion metadata once, after scope indexing. No historical bodies are needed.
+pub(crate) fn compactHistoricalDeletions(tx: &mut SqliteTransaction<'_>) -> Result<(), SqliteStoreError> {
+    // Older upgrades may not have built the coverage index yet. Leave the
+    // completion marker unset until normal sync initialization has indexed it.
+    if tx.queryOne("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_operit_compaction_progress'", vec![])?.is_none()
+        || tx.queryOne("SELECT 1 FROM _operit_compaction_progress WHERE version=1
+            AND NOT EXISTS (SELECT 1 FROM _operit_compaction_progress WHERE version=2)", vec![])?.is_none()
+    {
+        return Ok(());
+    }
+    for row in tx.queryRows("SELECT o.* FROM (SELECT DISTINCT opId FROM sync_sql_deletions) d
+        JOIN sync_sql_operations o ON o.opId=d.opId WHERE o.semantics='transaction'", vec![])? {
+        let operation = mapOperationMetadata(&row)?;
+        let deletions = readDeletions(&mut |sql,params|tx.queryRows(sql,params), &operation.opId)?;
+        compactDeletions(tx, &operation, &deletions)?;
+    }
+    tx.execute("INSERT INTO _operit_compaction_progress VALUES(2)",vec![])?;
+    Ok(())
 }
 
 /// Keeps the deletion available to offline peers while retiring only fully replaced originals.

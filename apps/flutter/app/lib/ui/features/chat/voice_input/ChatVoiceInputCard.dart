@@ -712,40 +712,39 @@ class _ChatVoiceInputCardState extends State<ChatVoiceInputCard>
     final label = showsThinking
         ? context.l10n.chatVoiceThinking
         : '${elapsed.inMinutes}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}';
-    return AnimatedOpacity(
-      opacity: phase == ChatVoiceInputPhase.listening || showsThinking ? 1 : 0,
-      duration: const Duration(milliseconds: 200),
-      child: Padding(
-        // Centers the label on the first text line of the card.
-        padding: const EdgeInsetsDirectional.only(top: 1, start: 12),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            FadeTransition(
-              opacity: _pulseOpacity,
-              child: Container(
-                width: 5.5,
-                height: 5.5,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: scheme.onSurface,
-                ),
+    if (phase != ChatVoiceInputPhase.listening && !showsThinking) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      // Centers the label on the first text line of the card.
+      padding: const EdgeInsetsDirectional.only(top: 1, start: 12),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          FadeTransition(
+            opacity: _pulseOpacity,
+            child: Container(
+              width: 5.5,
+              height: 5.5,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: scheme.onSurface,
               ),
             ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: OperitFontWeight.medium,
-                fontFeatures: const <ui.FontFeature>[
-                  ui.FontFeature.tabularFigures(),
-                ],
-                color: scheme.onSurfaceVariant,
-              ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: OperitFontWeight.medium,
+              fontFeatures: const <ui.FontFeature>[
+                ui.FontFeature.tabularFigures(),
+              ],
+              color: scheme.onSurfaceVariant,
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

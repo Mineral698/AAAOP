@@ -163,6 +163,8 @@ class _PreviewSidebar extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: ThemeUnifiedCreateBar(
+                  conversationLabel: '新建对话',
+                  groupTooltip: '新建分组',
                   surfaceStyle: appearance.buttonSurfaceStyle,
                   onCreateConversation: () {},
                   onCreateGroup: () {},
@@ -249,6 +251,7 @@ class _PreviewSidebar extends StatelessWidget {
               ThemeBottomThemeToggleButton(
                 appearance: appearance,
                 darkThemeActive: dark,
+                tooltip: dark ? '切换白天模式' : '切换黑夜模式',
                 onToggle: () {},
               ),
             ],
@@ -350,6 +353,7 @@ class _PreviewConversationItem extends StatelessWidget {
       active: false,
       appearance: appearance,
       leading: ThemeConversationStatusHandle(
+        tooltip: '拖动对话',
         isRunning: false,
         selected: selected,
         hovered: false,
@@ -627,6 +631,8 @@ class _PreviewBubble extends StatelessWidget {
       style: TextStyle(
         color: textColor,
         fontFamily: bubbleStyle ? fontFamily : null,
+        height: user ? null : snapshot.aiMarkdownLineHeight,
+        letterSpacing: user ? null : snapshot.aiMarkdownLetterSpacing,
       ),
     );
     final content = Padding(
@@ -750,6 +756,7 @@ class _PreviewComposerState extends State<_PreviewComposer> {
     final scheme = Theme.of(context).colorScheme;
     final body = switch (snapshot.inputStyle) {
       ThemePreferenceDefaults.INPUT_STYLE_AGENT => ThemeAgentComposerBody(
+        settingsRightMargin: snapshot.chatSettingsButtonRightMargin,
         editor: ThemeComposerTextEditor(
           controller: _controller,
           focusNode: _focusNode,
@@ -839,6 +846,7 @@ class _PreviewComposerState extends State<_PreviewComposer> {
           transparentSurface:
               snapshot.surfaceStyleFor(ThemeSurfaceRegion.input) !=
               ThemeSurfaceStyle.normal,
+          settingsRightMargin: snapshot.chatSettingsButtonRightMargin,
           settings: ThemeComposerIconTarget(
             icon: Icons.tune_outlined,
             color: scheme.onSurfaceVariant,

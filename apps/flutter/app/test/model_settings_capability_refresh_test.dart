@@ -23,6 +23,7 @@ import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'support/chat_voice_input_session.dart';
+import 'package:operit2/data/preferences/AppLanguage.dart';
 
 /// Describes one authenticated model participant for the Core bridge fixture.
 Map<String, Object?> _participantModel({required bool followsGlobal}) => {
@@ -33,6 +34,89 @@ Map<String, Object?> _participantModel({required bool followsGlobal}) => {
 };
 
 void main() {
+  setUp(() => UserPreferencesManager.appLanguage.value = AppLanguage.chinese);
+  tearDown(() => UserPreferencesManager.appLanguage.value = AppLanguage.system);
+
+  testWidgets('same-name models show and retain their full namespace', (
+    tester,
+  ) async {
+    const id = 'Pro/deepseek-ai/DeepSeek-R1';
+    final bridge = _ModelSettingsBridge();
+    bridge.overrideModels = [
+      bridge.buildModel('deepseek-ai/DeepSeek-R1'),
+      bridge.buildModel(id),
+    ];
+    await _pumpModelSettings(tester, bridge, GlobalKey<ModelSettingsPanelState>());
+    await tester.tap(find.text('Test Provider'));
+    await tester.pumpAndSettle();
+    expect(find.text('deepseek-ai'), findsOneWidget);
+    expect(find.text('Pro/deepseek-ai'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      _themed(
+        Center(
+          child: AgentModelSelectorPopup(
+            viewModel: ChatViewModel(bridge: bridge),
+            currentChatId: 'chat',
+            onDismiss: () {},
+            onModelChanged: (modelId, {providerTypeId, providerName}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test Provider').first);
+    await tester.pumpAndSettle();
+    expect(find.text('DeepSeek R1'), findsNWidgets(2));
+    await tester.tap(find.textContaining('Pro/deepseek-ai'));
+    await tester.pumpAndSettle();
+    expect(bridge.chatBindings['chat']?.modelId, id);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('current provider wraps model badges and balance', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final bridge = _ModelSettingsBridge()
+      ..capabilities = const core.ModelCapabilities(
+        directImage: true,
+        directAudio: false,
+        directVideo: false,
+        toolCall: true,
+      )
+      ..quotaSnapshots = const [
+        core.ProviderQuotaSnapshot(
+          providerId: 'test-provider',
+          providerName: 'Test Provider',
+          providerType: core.ApiProviderType.deepseek,
+          providerTypeId: 'DEEPSEEK',
+          accountKind: core.QuotaAccountKind.balance,
+          protocol: core.ProviderBalanceProtocol.deepseekBalance,
+          status: core.QuotaProbeStatus.ok,
+          balance: core.QuotaBalanceBreakdown(
+            currency: 'CNY',
+            totalBalance: 12.01,
+            isAvailable: true,
+          ),
+        ),
+      ];
+    final key = GlobalKey<ModelSettingsPanelState>();
+    for (final width in [360.0, 320.0, 960.0]) {
+      tester.view.physicalSize = Size(width, 900);
+      await _pumpModelSettings(tester, bridge, key);
+      final l10n = AppLocalizations.of(key.currentContext!)!;
+      expect(tester.takeException(), isNull, reason: 'width $width');
+      expect(find.text(l10n.settingsModelCurrentMain), findsOneWidget);
+      expect(find.text(l10n.settingsModelMultimodalBadge), findsOneWidget);
+      expect(find.text('200K'), findsOneWidget);
+      expect(find.textContaining('12.01'), findsOneWidget);
+      expect(tester.getSize(find.text('Test Model')).width, greaterThan(0));
+    }
+  });
+
   testWidgets('function model mappings expand without decoding errors', (
     tester,
   ) async {
@@ -195,6 +279,7 @@ void main() {
   testWidgets(
     'local gateway can be selected and saved with its device routing hint',
     (tester) async {
+      UserPreferencesManager.appLanguage.value = AppLanguage.english;
       final bridge = _ModelSettingsBridge();
       final key = GlobalKey<ModelSettingsPanelState>();
       await _pumpModelSettings(tester, bridge, key);
@@ -245,7 +330,7 @@ void main() {
               controller: controller,
               focusNode: focus,
               isLoading: false,
-              inputState: core.InputProcessingState.idle(),
+              inputState: AlwaysStoppedAnimation(core.InputProcessingState.idle()),
               viewModel: ChatViewModel(bridge: bridge),
               currentChatId: 'thinking-chat',
               onSendMessage: () {},
@@ -516,7 +601,7 @@ void main() {
                 controller: controller,
                 focusNode: focus,
                 isLoading: false,
-                inputState: core.InputProcessingState.idle(),
+                inputState: AlwaysStoppedAnimation(core.InputProcessingState.idle()),
                 viewModel: viewModel,
                 currentChatId: chatId,
                 onSendMessage: () {},
@@ -1242,7 +1327,7 @@ void main() {
             controller: controller,
             focusNode: focus,
             isLoading: false,
-            inputState: core.InputProcessingState.idle(),
+            inputState: AlwaysStoppedAnimation(core.InputProcessingState.idle()),
             viewModel: viewModel,
             currentChatId: 'model-sync-chat',
 
@@ -1324,6 +1409,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   final _bindings = StreamController<Object?>.broadcast();
   final _profiles = StreamController<Object?>.broadcast();
   bool transferredSnapshots = false;
+  List<core.ProviderQuotaSnapshot> quotaSnapshots = const [];
 
   /// Reports whether a mounted consumer still observes model settings.
   bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
@@ -1661,11 +1747,8 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         );
         result = null;
       case 'getQuotaCenterState':
-        result = const core.ProviderQuotaCenterState(
-          snapshots: [],
-          budgets: [],
-          probeConfigs: [],
-          checkins: [],
+        result = core.ProviderQuotaCenterState(
+          snapshots: quotaSnapshots,
         ).toJson();
       case 'getProviderProfiles':
         result = [

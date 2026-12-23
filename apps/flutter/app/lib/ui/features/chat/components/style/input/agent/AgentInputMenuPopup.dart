@@ -1677,12 +1677,7 @@ class _ChatSessionSummarySection extends StatefulWidget {
 
 class _ChatSessionSummarySectionState
     extends State<_ChatSessionSummarySection> {
-  Timer? _summaryTimer;
-  bool _pollingSummary = false;
-  Future<core_proxy.ChatInputMenuSummary>? _summaryFuture;
-  int _currentWindowSize = 0;
-  int _inputTokenCount = 0;
-  int _outputTokenCount = 0;
+  Stream<core_proxy.ChatInputMenuSummary>? _summaryStream;
   bool _statsExpanded = false;
   bool _presentingContextAction = false;
 
@@ -1690,43 +1685,28 @@ class _ChatSessionSummarySectionState
   @override
   void initState() {
     super.initState();
-    if (widget.showNativeStatistics) {
-      _summaryFuture = _loadSummary();
-      _summaryTimer = Timer.periodic(const Duration(seconds: 1), (_) async {
-        if (_pollingSummary) return;
-        _pollingSummary = true;
-        try {
-          final chatId = widget.currentChatId;
-          final viewModel = widget.viewModel;
-          final value = await _loadSummary();
-          if (mounted &&
-              widget.currentChatId == chatId &&
-              widget.viewModel == viewModel) {
-            setState(() {
-              _summaryFuture = Future.value(value);
-            });
-          }
-        } catch (error) {
-          debugPrint('Chat menu summary refresh: $error');
-        } finally {
-          _pollingSummary = false;
-        }
-      });
-    }
+    _bindSummary();
   }
 
-  /// Replaces context futures when the actual chat or runtime owner changes.
+  /// Observe context changes only while native statistics are displayed.
+  void _bindSummary() {
+    final viewModel = widget.viewModel;
+    final chatId = widget.currentChatId;
+    _summaryStream = widget.showNativeStatistics
+        ? viewModel.watchContextRevision(chatId).asyncMap(
+            (_) => viewModel.chatCore.chatInputMenuSummary(chatId: chatId),
+          )
+        : null;
+  }
+
+  /// Replace the stream when the menu switches chats or runtime owners.
   @override
   void didUpdateWidget(covariant _ChatSessionSummarySection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.currentChatId != widget.currentChatId ||
-        oldWidget.viewModel != widget.viewModel) {
-      _currentWindowSize = 0;
-      _inputTokenCount = 0;
-      _outputTokenCount = 0;
-      if (widget.showNativeStatistics) {
-        _summaryFuture = _loadSummary();
-      }
+        oldWidget.viewModel != widget.viewModel ||
+        oldWidget.showNativeStatistics != widget.showNativeStatistics) {
+      _bindSummary();
     }
   }
 
@@ -1864,32 +1844,6 @@ class _ChatSessionSummarySectionState
     onPresent: _presentChatUiAction,
   );
 
-  /// Reads native token statistics without consulting any plugin domain records.
-  Future<core_proxy.ChatInputMenuSummary> _loadSummary() async {
-    final chatId = widget.currentChatId;
-    final viewModel = widget.viewModel;
-    final summary = await viewModel.chatCore.chatInputMenuSummary(
-      chatId: chatId,
-    );
-    if (mounted &&
-        widget.currentChatId == chatId &&
-        widget.viewModel == viewModel) {
-      setState(() {
-        _currentWindowSize = summary.currentWindowSize;
-        _inputTokenCount = summary.inputTokenCount;
-        _outputTokenCount = summary.outputTokenCount;
-      });
-    }
-    return summary;
-  }
-
-  /// Stops overlay observers without cancelling the already detached presentation.
-  @override
-  void dispose() {
-    _summaryTimer?.cancel();
-    super.dispose();
-  }
-
   /// Builds registered chat context actions and native token statistics.
   @override
   Widget build(BuildContext context) {
@@ -1911,23 +1865,29 @@ class _ChatSessionSummarySectionState
   Widget _buildNativeStatistics(
     ColorScheme colorScheme,
     TextTheme textTheme,
-  ) => FutureBuilder<core_proxy.ChatInputMenuSummary>(
-    future: _summaryFuture,
+  ) => StreamBuilder<core_proxy.ChatInputMenuSummary>(
+    key: ObjectKey(_summaryStream),
+    stream: _summaryStream,
     builder: (context, snapshot) {
       if (snapshot.hasError) {
         return Padding(
           padding: const EdgeInsets.all(12),
-          child: Text('统计加载失败：${snapshot.error}'),
+          child: Text(
+            context.l10n.chatStatsLoadFailed('${snapshot.error}'),
+          ),
         );
       }
       final summary = snapshot.data;
+      final currentWindowSize = summary?.currentWindowSize ?? 0;
+      final inputTokenCount = summary?.inputTokenCount ?? 0;
+      final outputTokenCount = summary?.outputTokenCount ?? 0;
       final budget = summary == null ? null : resolveContextBudget(summary);
       final contextUsagePercentage = budget == null
           ? null
-          : _contextUsagePercentage(budget);
+          : _contextUsagePercentage(budget, currentWindowSize);
       final cacheHitRate = summary?.cacheHitRate;
       final cachedInputTokenCount = summary?.cachedInputTokenCount;
-      final totalTokenCount = _inputTokenCount + _outputTokenCount;
+      final totalTokenCount = inputTokenCount + outputTokenCount;
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
@@ -1949,11 +1909,11 @@ class _ChatSessionSummarySectionState
                       color: colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 8),
-                    Text('统计', style: textTheme.bodySmall),
+                    Text(context.l10n.chatStatsTitle, style: textTheme.bodySmall),
                     const Spacer(),
                     Text(
                       contextUsagePercentage == null
-                          ? '加载中...'
+                          ? context.l10n.uiAgentChatInputSectionMessage
                           : '${contextUsagePercentage.toStringAsFixed(0)}%',
                       style: textTheme.bodySmall?.copyWith(
                         color: colorScheme.primary,
@@ -1985,29 +1945,29 @@ class _ChatSessionSummarySectionState
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     _ChatStatValueRow(
-                      label: '上下文窗口',
+                      label: context.l10n.uiContextUsagePanelLabel4,
                       value: _contextWindowLabel(
-                        currentWindowSize: _currentWindowSize,
+                        currentWindowSize: currentWindowSize,
                         budget: budget,
                       ),
                     ),
                     _ChatStatValueRow(
-                      label: '输入 Token',
-                      value: _formatTokenCount(_inputTokenCount),
+                      label: context.l10n.chatStatsInputTokens,
+                      value: _formatTokenCount(inputTokenCount),
                     ),
                     _ChatStatValueRow(
-                      label: '输出 Token',
-                      value: _formatTokenCount(_outputTokenCount),
+                      label: context.l10n.chatStatsOutputTokens,
+                      value: _formatTokenCount(outputTokenCount),
                     ),
                     if (cacheHitRate != null)
                       _ChatStatValueRow(
-                        label: '缓存命中率',
+                        label: context.l10n.settingsDataTimelineCacheRate,
                         value: cachedInputTokenCount != null
                             ? '${formatCacheHitPercentage(cacheHitRate)} (${_formatTokenCount(cachedInputTokenCount)})'
                             : formatCacheHitPercentage(cacheHitRate),
                       ),
                     _ChatStatValueRow(
-                      label: '总 Token',
+                      label: context.l10n.settingsDataDetailedStatsTotalTokens,
                       value: _formatTokenCount(totalTokenCount),
                       highlighted: true,
                     ),
@@ -2021,11 +1981,11 @@ class _ChatSessionSummarySectionState
   );
 
   /// Calculates the current context usage percentage for the summary row.
-  double _contextUsagePercentage(ContextBudgetSnapshot budget) {
+  double _contextUsagePercentage(ContextBudgetSnapshot budget, int currentWindowSize) {
     if (!budget.hasLimit) {
       return 0;
     }
-    return (_currentWindowSize / budget.effectiveLimit * 100).clamp(0, 999);
+    return (currentWindowSize / budget.effectiveLimit * 100).clamp(0, 999);
   }
 
   /// Formats the context window values used in the expanded statistics.

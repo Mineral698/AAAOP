@@ -7,7 +7,108 @@ use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
 pub struct WorkspacePathMapping {
     pub vfsPath: String,
 }
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+/// Built-in system-prompt sections a user can turn off without changing tool permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct SystemPromptSectionSettings {
+    pub characterIntro: bool,
+    pub workspace: bool,
+    pub toolUsage: bool,
+    pub packageSystem: bool,
+    pub availableTools: bool,
+    pub attachments: bool,
+    pub pluginSections: bool,
+}
+
+impl Default for SystemPromptSectionSettings {
+    fn default() -> Self {
+        Self::allEnabled()
+    }
+}
+
+impl SystemPromptSectionSettings {
+    pub const IDS: &'static [&'static str] = &[
+        "characterIntro",
+        "workspace",
+        "toolUsage",
+        "packageSystem",
+        "availableTools",
+        "attachments",
+        "pluginSections",
+    ];
+
+    pub fn allEnabled() -> Self {
+        Self {
+            characterIntro: true,
+            workspace: true,
+            toolUsage: true,
+            packageSystem: true,
+            availableTools: true,
+            attachments: true,
+            pluginSections: true,
+        }
+    }
+
+    pub fn allDisabled() -> Self {
+        Self {
+            characterIntro: false,
+            workspace: false,
+            toolUsage: false,
+            packageSystem: false,
+            availableTools: false,
+            attachments: false,
+            pluginSections: false,
+        }
+    }
+
+    pub fn isKnown(section: &str) -> bool {
+        Self::IDS.contains(&section)
+    }
+
+    pub fn flag(self, section: &str) -> Option<bool> {
+        Some(match section {
+            "characterIntro" => self.characterIntro,
+            "workspace" => self.workspace,
+            "toolUsage" => self.toolUsage,
+            "packageSystem" => self.packageSystem,
+            "availableTools" => self.availableTools,
+            "attachments" => self.attachments,
+            "pluginSections" => self.pluginSections,
+            _ => return None,
+        })
+    }
+
+    pub fn withSection(self, section: &str, enabled: bool) -> Option<Self> {
+        let mut next = self;
+        match section {
+            "characterIntro" => next.characterIntro = enabled,
+            "workspace" => next.workspace = enabled,
+            "toolUsage" => next.toolUsage = enabled,
+            "packageSystem" => next.packageSystem = enabled,
+            "availableTools" => next.availableTools = enabled,
+            "attachments" => next.attachments = enabled,
+            "pluginSections" => next.pluginSections = enabled,
+            _ => return None,
+        }
+        Some(next)
+    }
+
+    /// Missing keys stay enabled so older preference files keep the previous prompt.
+    pub fn fromVisibilityMap(map: &HashMap<String, bool>) -> Self {
+        let mut settings = Self::allEnabled();
+        for id in Self::IDS {
+            if let Some(enabled) = map.get(*id) {
+                settings = settings
+                    .withSection(id, *enabled)
+                    .expect("section id is a member of IDS");
+            }
+        }
+        settings
+    }
+}
 
 use crate::chat::config::SystemToolPrompts::SystemToolPrompts;
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
@@ -159,6 +260,7 @@ pub struct SystemPromptOptions {
     pub app_files_path: String,
     pub host_environment: HostEnvironmentDescriptor,
     pub hook_metadata: HashMap<String, Value>,
+    pub sections: SystemPromptSectionSettings,
 }
 
 impl Default for SystemPromptOptions {
@@ -191,6 +293,7 @@ impl Default for SystemPromptOptions {
             app_files_path: String::new(),
             host_environment: HostEnvironmentDescriptor::android(),
             hook_metadata: HashMap::new(),
+            sections: SystemPromptSectionSettings::allEnabled(),
         }
     }
 }
@@ -215,8 +318,10 @@ impl SystemPromptConfig {
         prompt_hooks: &PromptHookRegistry,
         options: SystemPromptOptions,
     ) -> Result<String, String> {
-        let tools_enabled = options.permission_mode != AiPermissionMode::Disabled;
-        let package_system_visible = tools_enabled
+        let tools_allowed = options.permission_mode != AiPermissionMode::Disabled;
+        let sections = options.sections;
+        let package_system_visible = tools_allowed
+            && sections.packageSystem
             && options
                 .tool_visibility
                 .get("use_package")
@@ -259,27 +364,32 @@ impl SystemPromptConfig {
             SYSTEM_PROMPT_TEMPLATE_CN
         };
 
-        let workspace_guidelines = getWorkspaceGuidelines(
-            options.workspace_path.as_deref(),
-            &options.workspace_folders,
-            &options.mount_names,
-            options.use_english,
-            options.workspace_rule_file.as_ref(),
-        );
+        let workspace_guidelines = if tools_allowed && sections.workspace {
+            getWorkspaceGuidelines(
+                options.workspace_path.as_deref(),
+                &options.workspace_folders,
+                &options.mount_names,
+                options.use_english,
+                options.workspace_rule_file.as_ref(),
+            )
+        } else {
+            String::new()
+        };
 
         let mut prompt = template_to_use
             .replace(
                 "ACTIVE_PACKAGES_SECTION",
-                if tools_enabled {
+                if package_system_visible {
                     &packages_section
                 } else {
                     ""
                 },
             )
-            .replace("WORKSPACE_GUIDELINES_SECTION", if tools_enabled { &workspace_guidelines } else { "" });
+            .replace("WORKSPACE_GUIDELINES_SECTION", &workspace_guidelines);
 
+        let show_tool_catalog = tools_allowed && sections.availableTools && !options.use_tool_call_api;
         let available_tools =
-            if !tools_enabled || options.use_tool_call_api {
+            if !show_tool_catalog {
                 String::new()
             } else if options.use_english {
                 SystemToolPrompts::generateToolsPromptEnForHost(
@@ -315,59 +425,33 @@ impl SystemPromptConfig {
                 .await?
             };
 
-        if tools_enabled {
-            if options.use_tool_call_api {
-                let package_guidelines = if options.use_english {
-                    PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN
-                } else {
-                    PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_CN
-                };
-                prompt = prompt
-                    .replace("TOOL_USAGE_GUIDELINES_SECTION", "")
-                    .replace(
-                        "PACKAGE_SYSTEM_GUIDELINES_SECTION",
-                        if package_system_visible {
-                            package_guidelines
-                        } else {
-                            ""
-                        },
-                    )
-                    .replace("AVAILABLE_TOOLS_SECTION", "");
+        let tool_usage = if tools_allowed && sections.toolUsage && !options.use_tool_call_api {
+            if options.use_english {
+                TOOL_USAGE_GUIDELINES_EN
             } else {
-                prompt = prompt
-                    .replace(
-                        "TOOL_USAGE_GUIDELINES_SECTION",
-                        if options.use_english {
-                            TOOL_USAGE_GUIDELINES_EN
-                        } else {
-                            TOOL_USAGE_GUIDELINES_CN
-                        },
-                    )
-                    .replace(
-                        "PACKAGE_SYSTEM_GUIDELINES_SECTION",
-                        if package_system_visible {
-                            if options.use_english {
-                                PACKAGE_SYSTEM_GUIDELINES_EN
-                            } else {
-                                PACKAGE_SYSTEM_GUIDELINES_CN
-                            }
-                        } else {
-                            ""
-                        },
-                    )
-                    .replace(
-                        "AVAILABLE_TOOLS_SECTION",
-                        &available_tools,
-                    );
+                TOOL_USAGE_GUIDELINES_CN
             }
         } else {
-            prompt = prompt
-                .replace("TOOL_USAGE_GUIDELINES_SECTION", "")
-                .replace("PACKAGE_SYSTEM_GUIDELINES_SECTION", "")
-                .replace("AVAILABLE_TOOLS_SECTION", "")
-                .replace(&workspace_guidelines, "");
-        }
-        if tools_enabled {
+            ""
+        };
+        let package_guidelines = if !package_system_visible {
+            ""
+        } else if options.use_tool_call_api {
+            if options.use_english {
+                PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN
+            } else {
+                PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_CN
+            }
+        } else if options.use_english {
+            PACKAGE_SYSTEM_GUIDELINES_EN
+        } else {
+            PACKAGE_SYSTEM_GUIDELINES_CN
+        };
+        prompt = prompt
+            .replace("TOOL_USAGE_GUIDELINES_SECTION", tool_usage)
+            .replace("PACKAGE_SYSTEM_GUIDELINES_SECTION", package_guidelines)
+            .replace("AVAILABLE_TOOLS_SECTION", &available_tools);
+        if tools_allowed && sections.attachments {
             prompt.push_str("\n\n");
             prompt.push_str(getAttachmentGuidelines(options.use_english));
         }
@@ -382,8 +466,17 @@ impl SystemPromptConfig {
         options: SystemPromptWithCustomOptions,
     ) -> Result<String, String> {
         let tools_enabled = options.base.permission_mode != AiPermissionMode::Disabled;
+        let intro = if options.base.sections.characterIntro {
+            options.custom_intro_prompt.clone()
+        } else {
+            String::new()
+        };
+        if !options.base.sections.pluginSections {
+            let base_prompt = Self::getSystemPrompt(&prompt_hooks, options.base.clone()).await?;
+            return Ok(Self::applyCustomPrompts(&base_prompt, &intro));
+        }
         let mut metadata = HashMap::from([
-            ("customIntroPrompt".to_string(), json!(options.custom_intro_prompt)),
+            ("customIntroPrompt".to_string(), json!(intro.clone())),
             ("hasImageRecognition".to_string(), json!(options.base.has_image_recognition)),
             ("chatModelHasDirectImage".to_string(), json!(options.base.chat_model_has_direct_image)),
             ("hasAudioRecognition".to_string(), json!(options.base.has_audio_recognition)),
@@ -446,8 +539,7 @@ impl SystemPromptConfig {
             Some(prompt) => prompt,
             None => Self::getSystemPrompt(&prompt_hooks, options.base.clone()).await?,
         };
-        let composed_prompt =
-            Self::applyCustomPrompts(&base_prompt, &options.custom_intro_prompt);
+        let composed_prompt = Self::applyCustomPrompts(&base_prompt, &intro);
         let compose_context = prompt_hooks
             .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "compose_system_prompt_sections".to_string(),
@@ -892,6 +984,103 @@ mod tests {
             assert!(prompt.contains(if use_english { "`.` is the conversation output area." } else { "`.` 是对话产出区域。" }));
             assert!(!prompt.contains(if use_english { "Sessions start in the primary workspace" } else { "会话从主工作区启动" }));
         }
+    }
+
+    struct AppendPluginSection;
+
+    impl crate::chat::hooks::PromptHookRegistry::SystemPromptComposeHook for AppendPluginSection {
+        fn id(&self) -> &str { "test.append-plugin-section" }
+
+        fn on_event(
+            &self,
+            context: &crate::chat::hooks::PromptHookRegistry::PromptHookContext,
+        ) -> Option<crate::chat::hooks::PromptHookRegistry::PromptHookMutation> {
+            if context.stage != "after_compose_system_prompt" {
+                return None;
+            }
+            let current = context.system_prompt.clone().unwrap_or_default();
+            Some(crate::chat::hooks::PromptHookRegistry::PromptHookMutation {
+                system_prompt: Some(format!("{current}\nPLUGIN_SECTION")),
+                ..Default::default()
+            })
+        }
+    }
+
+    /// Records the default Chinese built-in prompt size so a silent expansion is visible.
+    #[tokio::test(flavor = "current_thread")]
+    async fn chinese_builtin_prompt_stays_in_the_expected_band() {
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
+            use_english: false,
+            ..SystemPromptOptions::default()
+        }).await.expect("default Chinese prompt must compose");
+        let chars = prompt.chars().count();
+        assert!(
+            (5200..6500).contains(&chars),
+            "default Chinese built-in prompt length changed: {chars}",
+        );
+        assert!(prompt.contains("调用工具时"));
+        assert!(prompt.contains("### read_file"));
+        assert!(prompt.contains("### visit_web"));
+    }
+
+    /// Turning a section off removes that text and leaves the selected character.
+    #[tokio::test(flavor = "current_thread")]
+    async fn disabled_builtin_sections_leave_only_the_character() {
+        let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+            std::sync::Arc::new(empty_registry()),
+            super::SystemPromptWithCustomOptions {
+                base: SystemPromptOptions {
+                    sections: super::SystemPromptSectionSettings::allDisabled()
+                        .withSection("characterIntro", true)
+                        .expect("character intro is a known section"),
+                    ..SystemPromptOptions::default()
+                },
+                custom_intro_prompt: "SELECTED_CHARACTER".into(),
+            },
+        ).await.expect("section composition must succeed");
+        assert_eq!(prompt, "SELECTED_CHARACTER");
+    }
+
+    /// A hidden tool stays out of the catalog while the other tools remain.
+    #[tokio::test(flavor = "current_thread")]
+    async fn tool_visibility_removes_one_catalog_entry() {
+        let mut tool_visibility = std::collections::HashMap::new();
+        tool_visibility.insert("visit_web".to_string(), false);
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
+            tool_visibility,
+            ..SystemPromptOptions::default()
+        }).await.expect("tool visibility must compose");
+        assert!(!prompt.contains("### visit_web"));
+        assert!(prompt.contains("### read_file"));
+    }
+
+    /// Plugin compose hooks run only while that section stays enabled.
+    #[tokio::test(flavor = "current_thread")]
+    async fn plugin_section_switch_drops_compose_hooks() {
+        let registry = std::sync::Arc::new(crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new());
+        registry.registerSystemPromptComposeHook(std::sync::Arc::new(AppendPluginSection));
+        let enabled = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+            registry.clone(),
+            super::SystemPromptWithCustomOptions {
+                base: SystemPromptOptions::default(),
+                custom_intro_prompt: "SELECTED_CHARACTER".into(),
+            },
+        ).await.expect("enabled plugin section must compose");
+        assert!(enabled.contains("PLUGIN_SECTION"));
+        let disabled = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+            registry,
+            super::SystemPromptWithCustomOptions {
+                base: SystemPromptOptions {
+                    sections: super::SystemPromptSectionSettings::allEnabled()
+                        .withSection("pluginSections", false)
+                        .expect("plugin sections is a known section"),
+                    ..SystemPromptOptions::default()
+                },
+                custom_intro_prompt: "SELECTED_CHARACTER".into(),
+            },
+        ).await.expect("disabled plugin section must compose");
+        assert!(!disabled.contains("PLUGIN_SECTION"));
+        assert!(disabled.contains("SELECTED_CHARACTER"));
     }
 
 }

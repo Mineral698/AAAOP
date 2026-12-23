@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use operit_host_api::RuntimeStorageHost;
 use operit_model::ModelConfigData::ApiProviderType;
+use operit_providers::chat::config::SystemPromptConfig::SystemPromptSectionSettings;
+use operit_providers::chat::config::SystemToolPrompts::{ManageableToolPrompt, SystemToolPrompts};
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
@@ -27,6 +29,7 @@ impl ApiPreferences {
     pub const DEFAULT_MCP_STARTUP_TIMEOUT_SECONDS: i32 = 10;
     pub const DEFAULT_TOOLPKG_PRE_HOOK_TIMEOUT_SECONDS: i32 = 4;
     pub const DEFAULT_TOOL_PROMPT_VISIBILITY_JSON: &'static str = "{}";
+    pub const DEFAULT_SYSTEM_PROMPT_SECTIONS_JSON: &'static str = "{}";
     pub const DEFAULT_FEATURE_TOGGLES_JSON: &'static str = "{}";
 
     /// Returns the root directory used for API preference storage.
@@ -522,7 +525,7 @@ impl ApiPreferences {
         })
     }
 
-    /// Observes the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
+    /// Observes the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
     pub fn toolPkgPreHookTimeoutSecondsFlow(&self) -> Flow<i32> {
         self.apiDataStore.dataFlow().mapResult(|preferences| {
@@ -662,7 +665,7 @@ impl ApiPreferences {
         })
     }
 
-    /// Saves the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
+    /// Saves the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
     pub fn saveToolPkgPreHookTimeoutSeconds(
         &self,
@@ -685,7 +688,77 @@ impl ApiPreferences {
             .clamp(1, 60))
     }
 
-    /// Reads the ToolPkg pre-hook limit: per plugin for tool interception, per chain otherwise.
+    /// Reads which built-in system-prompt sections are sent on each request.
+    #[allow(non_snake_case)]
+    pub fn getSystemPromptSectionSettings(
+        &self,
+    ) -> Result<SystemPromptSectionSettings, PreferencesDataStoreError> {
+        let preferences = self.apiDataStore.data()?;
+        let map = preferences
+            .get(&stringPreferencesKey("system_prompt_sections_json"))
+            .map(|value| {
+                serde_json::from_value::<HashMap<String, bool>>(value.clone())
+                    .expect("system_prompt_sections_json must be a boolean map")
+            })
+            .unwrap_or_default();
+        Ok(SystemPromptSectionSettings::fromVisibilityMap(&map))
+    }
+
+    /// Saves one built-in system-prompt section. Unknown names are rejected.
+    #[allow(non_snake_case)]
+    pub fn saveSystemPromptSection(
+        &self,
+        section: String,
+        enabled: bool,
+    ) -> Result<(), PreferencesDataStoreError> {
+        if !SystemPromptSectionSettings::isKnown(&section) {
+            return Err(PreferencesDataStoreError::Message(format!(
+                "Unknown system prompt section: {section}"
+            )));
+        }
+        self.apiDataStore.try_edit_result(|preferences| {
+            preferences.setObjectField(
+                &stringPreferencesKey("system_prompt_sections_json"),
+                &section,
+                Value::Bool(enabled),
+            )
+        })
+    }
+
+    /// Replaces every built-in system-prompt section switch.
+    #[allow(non_snake_case)]
+    pub fn saveSystemPromptSectionSettings(
+        &self,
+        settings: SystemPromptSectionSettings,
+    ) -> Result<(), PreferencesDataStoreError> {
+        let stored = SystemPromptSectionSettings::IDS
+            .iter()
+            .map(|id| {
+                (
+                    (*id).to_string(),
+                    settings.flag(id).expect("section id is a member of IDS"),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        self.apiDataStore.edit(|preferences| {
+            preferences.set(
+                &stringPreferencesKey("system_prompt_sections_json"),
+                serde_json::to_value(&stored).expect("system prompt section map must serialize"),
+            );
+        })
+    }
+
+    /// Lists the built-in tool prompts that can be hidden individually.
+    #[allow(non_snake_case)]
+    pub fn manageableToolPrompts(
+        &self,
+        useEnglish: bool,
+    ) -> Result<Vec<ManageableToolPrompt>, PreferencesDataStoreError> {
+        let _ = self;
+        Ok(SystemToolPrompts::getManageableToolPrompts(useEnglish))
+    }
+
+    /// Reads the per-plugin time limit for each pre-hook dispatch.
     #[allow(non_snake_case)]
     pub fn getToolPkgPreHookTimeoutSeconds(&self) -> Result<i32, PreferencesDataStoreError> {
         let preferences = self.apiDataStore.data()?;
@@ -743,5 +816,23 @@ mod tests {
         assert_eq!(preferences.getMcpStartupTimeoutSeconds().unwrap(), 1);
         preferences.saveMcpStartupTimeoutSeconds(600).unwrap();
         assert_eq!(preferences.getMcpStartupTimeoutSeconds().unwrap(), 60);
+    }
+
+    /// Omitted section switches stay on, and an explicit off survives a reload.
+    #[test]
+    fn systemPromptSectionsDefaultOnAndRoundTrip() {
+        let preferences = isolatedPreferences();
+        assert!(preferences.getSystemPromptSectionSettings().unwrap().workspace);
+        preferences
+            .saveSystemPromptSection("workspace".into(), false)
+            .unwrap();
+        assert!(!preferences.getSystemPromptSectionSettings().unwrap().workspace);
+        assert!(preferences.getSystemPromptSectionSettings().unwrap().toolUsage);
+        preferences
+            .saveSystemPromptSectionSettings(SystemPromptSectionSettings::allDisabled())
+            .unwrap();
+        assert!(!preferences.getSystemPromptSectionSettings().unwrap().characterIntro);
+        assert!(preferences.saveSystemPromptSection("nope".into(), true).is_err());
+        assert!(!preferences.manageableToolPrompts(false).unwrap().is_empty());
     }
 }

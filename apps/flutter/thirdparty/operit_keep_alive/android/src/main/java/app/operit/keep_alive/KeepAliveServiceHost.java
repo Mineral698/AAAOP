@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -31,6 +32,14 @@ public final class KeepAliveServiceHost {
     private static PowerManager.WakeLock cpuLock;
     private static WorkNotificationPresenter workPresenter;
     private static WorkKeepAliveOverlay workOverlay;
+    private static boolean keepScreenOn;
+
+    /** Shares the execution request with the existing service window when authorized. */
+    static void setKeepScreenOn(boolean enabled) {
+        requireMainThread();
+        keepScreenOn = enabled;
+        if (workOverlay != null) workOverlay.setKeepScreenOn(enabled);
+    }
     private static String workSnapshot;
     public static final String STOP_WORK_ACTION = WorkNotificationPresenter.STOP_ACTION;
     public static final String DISMISS_WORK_ACTION = WorkNotificationPresenter.DISMISS_ACTION;
@@ -120,16 +129,15 @@ public final class KeepAliveServiceHost {
             launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             PendingIntent open = PendingIntent.getActivity(owner, 0, launch,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification.Builder builder;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder = new Notification.Builder(owner, channelId);
-            } else {
-                builder = new Notification.Builder(owner);
-            }
-            Notification notification = builder.setContentTitle(title).setContentText(text)
-                .setSmallIcon(icon).setContentIntent(open).setOngoing(true)
-                .setCategory(Notification.CATEGORY_SERVICE).build();
-            owner.startForeground(notificationId, notification);
+            Supplier<Notification> idle = () -> {
+                Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(owner, channelId) : new Notification.Builder(owner);
+                return builder.setContentTitle(title).setContentText(text)
+                    .setSmallIcon(icon).setContentIntent(open).setOngoing(true)
+                    .setCategory(Notification.CATEGORY_SERVICE).build();
+            };
+            // Keep the instance passed to startForeground out of subsequent notify calls.
+            owner.startForeground(notificationId, idle.get());
             PowerManager power = owner.getSystemService(PowerManager.class);
             if (power == null) throw new IllegalStateException("Power manager is unavailable");
             if (cpuLock != null) throw new IllegalStateException("Core CPU lease is already attached");
@@ -140,7 +148,8 @@ public final class KeepAliveServiceHost {
             cpuLock = acquired;
             service = owner;
             workOverlay = new WorkKeepAliveOverlay(owner);
-            workPresenter = new WorkNotificationPresenter(owner, channelId, notificationId, icon, notification);
+            workOverlay.setKeepScreenOn(keepScreenOn);
+            workPresenter = new WorkNotificationPresenter(owner, channelId, notificationId, icon, idle);
             if (workSnapshot != null) {
                 try {
                     workOverlay.update(new org.json.JSONObject(workSnapshot));

@@ -174,6 +174,9 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   bool? _userOverride;
   bool _wasExecutionActive = false;
   bool _followLatest = true;
+  int _bodyOrigin = 0;
+  int _previousToolCount = 0;
+  bool _bodyTouched = false;
   bool _scrollScheduled = false;
   ScrollDirection _bodyScrollDirection = ScrollDirection.idle;
   final Set<int> _activeBodyScrollPointers = <int>{};
@@ -219,6 +222,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
 
   /// Holds off queued jumps while touch or trackpad gestures take ownership.
   void _handleBodyPointerStart(PointerEvent event) {
+    _bodyTouched = true;
     _activeBodyScrollPointers.add(event.pointer);
   }
 
@@ -265,6 +269,75 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       _scheduleFollowLatest();
     }
     return false;
+  }
+
+  /// Keeps the initial tail at a fixed origin, just like the chat transcript.
+  /// Later rows grow forward without renumbering any mounted history rows.
+  Widget _buildBodyList(
+    List<Widget> children,
+    int toolCount, {
+    required bool live,
+  }) {
+    final headerHeight =
+        ChatActivityRowStyle.iconSize +
+        ChatActivityRowStyle.headerPadding.vertical;
+    // A centered viewport needs a bounded height. Tool headers alone give
+    // a lower bound even when a plugin hides an entire thinking entry.
+    final fillsViewport = toolCount * headerHeight >= _maxBodyHeight;
+    // A replay may arrive in batches after a short first frame. Anchor the
+    // first full batch before layout, but never move an interactive viewport.
+    final firstFullBatch =
+        _bodyOrigin == 0 &&
+        !_bodyTouched &&
+        _followLatest &&
+        (toolCount - _previousToolCount) * headerHeight >= _maxBodyHeight &&
+        _bodyScrollController.hasClients &&
+        _bodyScrollController.position.hasContentDimensions &&
+        _bodyScrollController.position.maxScrollExtent == 0;
+    _previousToolCount = toolCount;
+    if (!fillsViewport) {
+      _bodyOrigin = 0;
+    } else if (!_bodyScrollController.hasClients ||
+        firstFullBatch ||
+        _bodyOrigin > children.length) {
+      _bodyOrigin = live ? children.length : 0;
+    }
+    final origin = _bodyOrigin;
+    const center = ValueKey('activity-tail');
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 14),
+      child: CustomScrollView(
+        controller: _bodyScrollController,
+        // The group already owns a scrollbar outside the content padding.
+        scrollBehavior: ScrollConfiguration.of(context).copyWith(
+          scrollbars: false,
+        ),
+        primary: false,
+        shrinkWrap: origin == 0,
+        center: origin == 0 ? null : center,
+        anchor: origin == 0 ? 0 : 1,
+        semanticChildCount: children.length,
+        slivers: [
+          if (origin > 0)
+            SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (_, index) => children[origin - index - 1],
+                childCount: origin,
+                semanticIndexCallback: (_, index) => origin - index - 1,
+              ),
+            ),
+          SliverList(
+            key: center,
+            delegate: SliverChildBuilderDelegate(
+              (_, index) => children[origin + index],
+              childCount: children.length - origin,
+              semanticIndexOffset: origin,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -449,15 +522,10 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                           onPointerPanZoomEnd: _handleBodyPointerEnd,
                           child: Scrollbar(
                             controller: _bodyScrollController,
-                            child: ListView(
-                              controller: _bodyScrollController,
-                              primary: false,
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.only(right: 14),
-                              children: <Widget>[
-                                for (final child in bodyChildren)
-                                  _KeepAliveGroupItem(child: child),
-                              ],
+                            child: _buildBodyList(
+                              bodyChildren,
+                              toolCount,
+                              live: isExecutionActive,
                             ),
                           ),
                         ),
@@ -570,27 +638,6 @@ bool _isToolGroupingSeparatorNode(MarkdownNodeStable node) {
 /// Includes only XML nodes in the visible body of a tool group.
 bool _renderToolGroupXmlNode(MarkdownNodeStable node) {
   return node.type == MarkdownNodeType.xmlBlock;
-}
-
-class _KeepAliveGroupItem extends StatefulWidget {
-  const _KeepAliveGroupItem({required this.child});
-
-  final Widget child;
-
-  @override
-  State<_KeepAliveGroupItem> createState() => _KeepAliveGroupItemState();
-}
-
-class _KeepAliveGroupItemState extends State<_KeepAliveGroupItem>
-    with AutomaticKeepAliveClientMixin {
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    return widget.child;
-  }
 }
 
 /// Formats execution or stopwatch duration into compact human-readable text
