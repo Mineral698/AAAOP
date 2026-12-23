@@ -173,9 +173,9 @@ impl SystemOperationHost for WindowsSystemOperationHost {
 /// Displays one native Windows toast notification through the WinRT notification manager.
 fn show_windows_notification(request: &SystemNotificationRequest) -> HostResult<()> {
     let (app_id, scheme) = if super::storage::is_debug_variant() {
-        ("app.operit.operit2.debug", "operit2-debug")
+        ("app.operit0119.operit2.debug", "operit2-operit0119-debug")
     } else {
-        ("app.operit.operit2", "operit2")
+        ("app.operit0119.operit2", "operit2-operit0119")
     };
     let launch_uri = windows_notification_launch_uri(scheme, &request.activation);
     let xml = format!(

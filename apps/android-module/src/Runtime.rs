@@ -20,7 +20,7 @@ use std::{
 };
 
 static STOPPING: AtomicBool = AtomicBool::new(false);
-const CLIENT_DATA_DIRECTORY: &str = "/data/user/0/app.operit.module";
+const CLIENT_DATA_DIRECTORY: &str = "/data/user/0/app.operit0119.module";
 
 /// Enters the privileged platform lifecycle from the shared APK's app_process entry point.
 #[no_mangle]

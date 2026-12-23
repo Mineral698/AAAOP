@@ -348,7 +348,7 @@ def build_unsigned_ohos_hap(args: argparse.Namespace, env: dict[str, str], unsig
     if args.debug_variant:
         with zipfile.ZipFile(unsigned_hap) as hap:
             bundle_name = json.loads(hap.read("module.json"))["app"]["bundleName"]
-        if bundle_name != "app.operit.mobile.debug":
+        if bundle_name != "app.operit0119.mobile.debug":
             raise RuntimeError(f"Unexpected OpenHarmony Debug HAP bundle name: {bundle_name}")
 
 

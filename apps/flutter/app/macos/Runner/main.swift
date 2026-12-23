@@ -25,9 +25,9 @@ if let command = CommandLine.arguments.dropFirst().first,
 // App-started gateways inherit this plugin identity; direct console commands
 // retain their inherited instance or derive one from their selected profile.
 #if OPERIT_DEBUG_VARIANT
-  precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "debug", 1) == 0)
+  precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "operit0119-debug", 1) == 0)
 #else
-  precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "", 1) == 0)
+  precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "operit0119", 1) == 0)
 #endif
 
 exit(NSApplicationMain(CommandLine.argc, CommandLine.unsafeArgv))

@@ -57,14 +57,14 @@
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
-			<array><string>app.operit.toolpkg</string></array>
+			<array><string>app.operit0119.toolpkg</string></array>
 		</dict>
 	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>app.operit.toolpkg</string>
+			<string>app.operit0119.toolpkg</string>
 			<key>UTTypeDescription</key>
 			<string>Operit ToolPkg archive</string>
 			<key>UTTypeConformsTo</key>
@@ -126,7 +126,7 @@
 	</dict>
 	<key>UIApplicationShortcutItems</key>
 	<array><dict>
-		<key>UIApplicationShortcutItemType</key><string>app.operit.data-rescue</string>
+		<key>UIApplicationShortcutItemType</key><string>app.operit0119.data-rescue</string>
 		<key>UIApplicationShortcutItemTitle</key><string>Data Rescue</string>
 		<key>UIApplicationShortcutItemIconType</key><string>UIApplicationShortcutIconTypeCloud</string>
 	</dict></array>

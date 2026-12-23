@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 #[path = "plugin_sdk_pipe.rs"]
 mod pipe_io;
-const ACTIVATION_URI: &str = "operit2://plugin-sdk";
+const ACTIVATION_URI: &str = "operit2-operit0119://plugin-sdk";
 const PIPE_READY_TIMEOUT_MS: u32 = 30_000;
 
 /// Windows named-pipe Plugin SDK IPC carrier.
