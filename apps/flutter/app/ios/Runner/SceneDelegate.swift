@@ -7,7 +7,7 @@ class SceneDelegate: FlutterSceneDelegate {
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
-    AppleRuntimeChannel.dataRescueRequested = connectionOptions.shortcutItem?.type == "app.operit.data-rescue"
+    AppleRuntimeChannel.dataRescueRequested = connectionOptions.shortcutItem?.type == "app.operit0119.data-rescue"
     super.scene(scene, willConnectTo: session, options: connectionOptions)
     AppleIncomingFileChannel.receive(connectionOptions.urlContexts.filter { $0.url.isFileURL }.map(\.url))
     if let controller = window?.rootViewController as? FlutterViewController {
@@ -38,7 +38,7 @@ class SceneDelegate: FlutterSceneDelegate {
     performActionFor shortcutItem: UIApplicationShortcutItem,
     completionHandler: @escaping (Bool) -> Void
   ) {
-    guard shortcutItem.type == "app.operit.data-rescue" else {
+    guard shortcutItem.type == "app.operit0119.data-rescue" else {
       completionHandler(false)
       return
     }

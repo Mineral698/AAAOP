@@ -93,8 +93,8 @@ int main(int argc, char **argv) {
     }
     if (argc != 3) return 64;
     const char *apk = argv[1], *manager = argv[2];
-    if (strcmp(manager, "app.operit") && strcmp(manager, "app.operit.debug") &&
-        strcmp(manager, "app.operit.module")) {
+    if (strcmp(manager, "app.operit0119") && strcmp(manager, "app.operit0119.debug") &&
+        strcmp(manager, "app.operit0119.module")) {
         dprintf(STDERR_FILENO, "Unsupported embedded service owner: %s\n", manager);
         return 64;
     }

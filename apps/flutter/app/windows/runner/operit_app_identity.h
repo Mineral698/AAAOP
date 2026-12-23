@@ -2,16 +2,16 @@
 #define RUNNER_OPERIT_APP_IDENTITY_H_
 
 #ifdef OPERIT_DEBUG_VARIANT
-#define OPERIT_APP_NAME "Operit2 Debug"
-#define OPERIT_APP_USER_MODEL_ID "app.operit.operit2.debug"
-#define OPERIT_URI_SCHEME "operit2-debug"
-#define OPERIT_PLUGIN_SDK_INSTANCE "debug"
+#define OPERIT_APP_NAME "Operit AAAOP Debug"
+#define OPERIT_APP_USER_MODEL_ID "app.operit0119.operit2.debug"
+#define OPERIT_URI_SCHEME "operit2-operit0119-debug"
+#define OPERIT_PLUGIN_SDK_INSTANCE "operit0119-debug"
 #define OPERIT_DEBUG_ENV_VALUE "1"
 #else
-#define OPERIT_APP_NAME "Operit2"
-#define OPERIT_APP_USER_MODEL_ID "app.operit.operit2"
-#define OPERIT_URI_SCHEME "operit2"
-#define OPERIT_PLUGIN_SDK_INSTANCE ""
+#define OPERIT_APP_NAME "Operit AAAOP"
+#define OPERIT_APP_USER_MODEL_ID "app.operit0119.operit2"
+#define OPERIT_URI_SCHEME "operit2-operit0119"
+#define OPERIT_PLUGIN_SDK_INSTANCE "operit0119"
 #define OPERIT_DEBUG_ENV_VALUE "0"
 #endif
 

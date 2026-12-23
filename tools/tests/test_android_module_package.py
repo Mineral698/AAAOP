@@ -38,7 +38,7 @@ class ModuleFixture:
         ) + struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 120, 120, 16384)
 
     def apk_fixture(self, *, compatible=True, valid_checksum=True, missing_library=None, invalid_library=None,
-                    with_main=True, with_jni=True, application_id="app.operit.module"):
+                    with_main=True, with_jni=True, application_id="app.operit0119.module"):
         """Write a fake application with exact module role, entry-point and library markers."""
         rootfs = b"test rootfs payload"
         checksum = hashlib.sha256(rootfs).hexdigest() if valid_checksum else "0" * 64
@@ -112,7 +112,7 @@ class ModuleApplicationTests(ModuleFixture, unittest.TestCase):
     def test_old_shared_package_module_is_rejected(self):
         """Reject an old module APK that would replace the ordinary App instead of coexisting."""
         self.apk_fixture(application_id="app.operit")
-        with self.assertRaisesRegex(ValueError, "app.operit.module"):
+        with self.assertRaisesRegex(ValueError, "app.operit0119.module"):
             builder.assemble(self.apk, self.output)
         self.assertFalse(self.output.exists())
 
@@ -240,7 +240,7 @@ class ModuleLifecycleTests(ModuleFixture, unittest.TestCase):
         self.environment = {**os.environ, "RUNTIME_ARGS": self.args_file.as_posix(),
                             "PATH": str(Path(MODULE_SHELL).parent) + os.pathsep + os.environ["PATH"],
                             "MOCK_PACKAGE_PATH": "package:" + self.system_apk.as_posix(),
-                            "MOCK_PACKAGE_INFO": "package:app.operit.module uid:10234"}
+                            "MOCK_PACKAGE_INFO": "package:app.operit0119.module uid:10234"}
 
     def control(self, command):
         """Run the real controller with strict PackageManager and app_process command doubles."""
@@ -252,15 +252,15 @@ class ModuleLifecycleTests(ModuleFixture, unittest.TestCase):
         script = script.replace('/system/bin/app_process "-Djava.library.path=', 'mock_app_process "-Djava.library.path=')
         commands = '''
 pm() {
-    [ "$*" = 'path --user 0 app.operit.module' ] || return 90
+    [ "$*" = 'path --user 0 app.operit0119.module' ] || return 90
     printf '%s\\n' "$MOCK_PACKAGE_PATH"
 }
 cmd() {
-    [ "$*" = 'package list packages --user 0 -s -U app.operit.module' ] || return 91
+    [ "$*" = 'package list packages --user 0 -s -U app.operit0119.module' ] || return 91
     printf '%s\\n' "$MOCK_PACKAGE_INFO"
 }
 am() {
-    [ "$*" = 'start --user 0 -n app.operit.module/app.operit.MainActivity' ] || return 92
+    [ "$*" = 'start --user 0 -n app.operit0119.module/app.operit.MainActivity' ] || return 92
     echo 'Activity launched'
 }
 mock_app_process() {
@@ -328,7 +328,7 @@ unzip() {
 
     def test_data_partition_override_is_rejected_without_starting_runtime(self):
         """Reject an overriding APK without uninstalling, migrating or running another application."""
-        self.environment["MOCK_PACKAGE_PATH"] = "package:/data/app/app.operit.module/base.apk"
+        self.environment["MOCK_PACKAGE_PATH"] = "package:/data/app/app.operit0119.module/base.apk"
         result = self.control("supervise")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Expected mounted system client", result.stderr)
@@ -338,7 +338,7 @@ unzip() {
 
     def test_coinstalled_main_app_uid_is_not_used_by_module(self):
         """Resolve only the module UID when PackageManager also lists the ordinary App."""
-        self.environment["MOCK_PACKAGE_INFO"] = "package:app.operit uid:10567\npackage:app.operit.module uid:10234"
+        self.environment["MOCK_PACKAGE_INFO"] = "package:app.operit uid:10567\npackage:app.operit0119.module uid:10234"
         started = self.control("supervise")
         self.assertEqual(started.returncode, 0, started.stderr)
         arguments = self.args_file.read_text().splitlines()

@@ -2,9 +2,9 @@
   "string": [
     {
       "name": "data_rescue_debug_label",
-      "value": "Operit2 Debug Data Rescue"
+      "value": "Operit AAAOP Debug Data Rescue"
     },
-    { "name": "DataRescue_label", "value": "Operit2 数据救援" },
+    { "name": "DataRescue_label", "value": "Operit AAAOP 数据救援" },
     {
       "name": "module_desc",
       "value": "module description"
@@ -15,7 +15,7 @@
     },
     {
       "name": "EntryAbility_label",
-      "value": "Operit2"
+      "value": "Operit AAAOP"
     },
     {
       "name": "permission_bluetooth_reason",

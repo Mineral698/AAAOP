@@ -3,7 +3,7 @@ import CoreFoundation
 
 /// Stores share-extension and document-open files in an atomic App Group inbox.
 enum IncomingFileStore {
-  static let notificationName = "app.operit.incoming-files" as CFString
+  static let notificationName = "app.operit0119.incoming-files" as CFString
   struct Entry: Codable {
     let token: String
     let name: String

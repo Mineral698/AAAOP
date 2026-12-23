@@ -774,7 +774,7 @@
 					"-lresolv",
 				);
 				PROVISIONING_PROFILE_SPECIFIER = "";
-				PRODUCT_BUNDLE_IDENTIFIER = com.ai.assistance.operit2.debug;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ai.assistance.operit2.operit0119.debug;
 				PRODUCT_NAME = "Operit2 Debug";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) OPERIT_DEBUG_VARIANT";
 				SWIFT_OBJC_BRIDGING_HEADER = Runner/OperitFlutterBridge.h;

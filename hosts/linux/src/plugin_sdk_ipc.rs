@@ -8,7 +8,7 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Mutex;
 use zbus::blocking::{connection::Builder, Connection};
 
-const BUS_NAME: &str = "org.operit.PluginSdk";
+const BUS_NAME: &str = "org.operit.operit0119.PluginSdk";
 const OBJECT_PATH: &str = "/org/operit/PluginSdk";
 
 struct Endpoint {

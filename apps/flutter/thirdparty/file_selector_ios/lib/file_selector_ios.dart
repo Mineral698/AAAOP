@@ -308,7 +308,7 @@ class FileSelectorIOS extends FileSelectorPlatform {
   static String _utiForExtension(String extension) {
     switch (extension.toLowerCase()) {
       case 'toolpkg':
-        return 'app.operit.toolpkg';
+        return 'app.operit0119.toolpkg';
       case 'json':
         return 'public.json';
       case 'zip':

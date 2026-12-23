@@ -86,7 +86,7 @@ void main() {
         listEquals(api.passedConfig?.utis, <String>[
           'public.json',
           'public.zip-archive',
-          'app.operit.toolpkg',
+          'app.operit0119.toolpkg',
         ]),
         isTrue,
       );
